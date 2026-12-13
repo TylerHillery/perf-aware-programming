@@ -1,0 +1,22 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Build active scratch file",
+      "type": "shell",
+      "command": "mise",
+      "args": ["exec", "--", "make", "debug-build", "PROGRAM=${fileBasenameNoExtension}"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "group": { "kind": "build", "isDefault": true },
+      "problemMatcher": "$gcc"
+    },
+    {
+      "label": "Build optimized active scratch file",
+      "type": "shell",
+      "command": "mise",
+      "args": ["exec", "--", "make", "release", "PROGRAM=${fileBasenameNoExtension}"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": "$gcc"
+    }
+  ]
+}

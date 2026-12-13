@@ -1,0 +1,21 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Debug active scratch file",
+      "type": "lldb",
+      "request": "launch",
+      "program": "${workspaceFolder}/build/debug/${fileBasenameNoExtension}",
+      "cwd": "${workspaceFolder}",
+      "preLaunchTask": "Build active scratch file"
+    },
+    {
+      "name": "Debug optimized active scratch file",
+      "type": "lldb",
+      "request": "launch",
+      "program": "${workspaceFolder}/build/release/${fileBasenameNoExtension}",
+      "cwd": "${workspaceFolder}",
+      "preLaunchTask": "Build optimized active scratch file"
+    }
+  ]
+}

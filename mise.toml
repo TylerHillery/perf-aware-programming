@@ -1,0 +1,10 @@
+[tools]
+"conda:clangdev" = "21.1.8"
+"conda:lldb" = "21.1.8"
+"conda:make" = "4.4.1"
+cmake = "3.31.12"
+ninja = "1.13.2"
+
+# Keep clang, clangd, clang-format, and clang-tidy in one LLVM prefix.
+[env]
+_.path = { path = "{{ tools['conda:clangdev'].path }}/bin", tools = true }
