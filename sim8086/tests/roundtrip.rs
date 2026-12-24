@@ -36,7 +36,7 @@ fn roundtrip(fixture: &Path) -> datatest_stable::Result<()> {
 
     let reader = BufReader::new(File::open(&original)?);
     let mut decoder = Decoder::new(reader.bytes(), 16);
-    decoder.decode();
+    decoder.decode()?;
 
     fs::write(&decoded, format!("{decoder}\n"))?;
 
@@ -48,7 +48,7 @@ fn roundtrip(fixture: &Path) -> datatest_stable::Result<()> {
         "Round-trip mismatch for {}\n\nFIXTURE:\n{}\n\nDECODED:\n{}",
         fixture.display(),
         fs::read_to_string(fixture)?,
-        decoder.output_instructions(),
+        decoder,
     );
 
     Ok(())
