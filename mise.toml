@@ -4,6 +4,7 @@
 "conda:make" = "4.4.1"
 cmake = "3.31.12"
 ninja = "1.13.2"
+"conda:nasm" = "latest"
 
 # Keep clang, clangd, clang-format, and clang-tidy in one LLVM prefix.
 [env]
