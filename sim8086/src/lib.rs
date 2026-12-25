@@ -95,12 +95,71 @@ const REGISTER_TABLE: [[Register; 8]; 2] = [
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Operand {
     Register(Register),
+    EffectiveAddress(EffectiveAddress),
+    Immediate(u16),
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AddressForm {
+    BxPlusSi,
+    BxPlusDi,
+    BpPlusSi,
+    BpPlusDi,
+    Si,
+    Di,
+    DirectAddress,
+    Bp,
+    Bx,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct EffectiveAddress {
+    address_form: AddressForm,
+    displacement: u16,
+    bytes_to_read: u8,
+}
+
+impl std::fmt::Display for EffectiveAddress {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "[")?;
+
+        match self.address_form {
+            AddressForm::BxPlusSi => write!(f, "{} + {}", Register::Bx, Register::Si)?,
+            AddressForm::BxPlusDi => write!(f, "{} + {}", Register::Bx, Register::Di)?,
+            AddressForm::BpPlusSi => write!(f, "{} + {}", Register::Bp, Register::Si)?,
+            AddressForm::BpPlusDi => write!(f, "{} + {}", Register::Bp, Register::Di)?,
+            AddressForm::Si => write!(f, "{}", Register::Si)?,
+            AddressForm::Di => write!(f, "{}", Register::Di)?,
+            AddressForm::DirectAddress => write!(f, "{}", self.displacement)?,
+            AddressForm::Bp => write!(f, "{}", Register::Bp)?,
+            AddressForm::Bx => write!(f, "{}", Register::Bp)?,
+        };
+
+        if self.displacement > 0 && self.address_form != AddressForm::DirectAddress {
+            write!(f, " + {}", self.displacement)?;
+        }
+
+        write!(f, "]")
+    }
+}
+
+const EFFECTIVE_ADDRESS_FORM_TABLE: [AddressForm; 8] = [
+    AddressForm::BxPlusSi,
+    AddressForm::BxPlusDi,
+    AddressForm::BpPlusSi,
+    AddressForm::BpPlusDi,
+    AddressForm::Si,
+    AddressForm::Di,
+    AddressForm::Bp,
+    AddressForm::Bx,
+];
 
 impl std::fmt::Display for Operand {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Register(reg) => write!(f, "{reg}"),
+            Self::EffectiveAddress(add) => write!(f, "{add}"),
+            Self::Immediate(imm) => write!(f, "{imm}"),
         }
     }
 }
@@ -123,6 +182,7 @@ impl std::fmt::Display for Instruction {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OpCodeByte {
     MovRegMemToFromReg { d_bit: u8, w_bit: u8 },
+    ImmToReg { w_bit: u8, reg: u8 },
 }
 
 #[derive(Debug)]
@@ -139,9 +199,7 @@ impl From<std::io::Error> for DecodeError {
 }
 
 impl std::fmt::Display for DecodeError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>)
-        -> std::fmt::Result
-    {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Io(err) => write!(f, "I/O error: {err}"),
 
@@ -200,6 +258,7 @@ impl<I: Iterator<Item = std::io::Result<u8>>> Decoder<I> {
 
     fn decode_opcode_byte(&mut self) -> DecodeResult<Option<OpCodeByte>> {
         let Some(byte) = self.read_byte()? else {
+            // end of byte stream
             return Ok(None);
         };
 
@@ -208,36 +267,82 @@ impl<I: Iterator<Item = std::io::Result<u8>>> Decoder<I> {
                 d_bit: (byte >> 1) & 1,
                 w_bit: byte & 1,
             })),
-            _ => Err(DecodeError::UnsupportedOpcode(byte)) 
+            byte if byte >> 4 == 0b1011 => Ok(Some(OpCodeByte::ImmToReg {
+                w_bit: (byte >> 3) & 1,
+                reg: byte & 0b111,
+            })),
+            _ => Err(DecodeError::UnsupportedOpcode(byte)),
         }
     }
 
     fn dispatch_opcode_byte(&mut self, opcode_byte: OpCodeByte) -> DecodeResult<Instruction> {
         match opcode_byte {
             OpCodeByte::MovRegMemToFromReg { d_bit, w_bit } => {
-                let (dest, src) = self.decode_mov_reg_mem_to_from_reg(d_bit)?;
-                Ok(Instruction::Mov {
-                    dest: Operand::Register(REGISTER_TABLE[w_bit as usize][dest]),
-                    src: Operand::Register(REGISTER_TABLE[w_bit as usize][src]),
-                })
+                self.decode_mov_reg_mem_to_from_reg(d_bit, w_bit)
             }
+            OpCodeByte::ImmToReg { w_bit, reg } => self.decode_imm_to_reg(w_bit, reg),
         }
     }
 
-    fn decode_mov_reg_mem_to_from_reg(&mut self, d_bit: u8) -> DecodeResult<(usize, usize)> {
+    fn decode_mov_reg_mem_to_from_reg(
+        &mut self,
+        d_bit: u8,
+        w_bit: u8,
+    ) -> DecodeResult<Instruction> {
         let byte = self.read_required_byte()?;
 
-        // TODO: mod value isn't used yet so ignoring for now
-        let _mod_value = byte >> 6;
+        let mod_value = byte >> 6;
 
         let reg: usize = ((byte >> 3) & 0b111) as usize;
         let rm: usize = (byte & 0b111) as usize;
 
-        if d_bit == 1 {
-            Ok((reg, rm))
+        // 11 register mode no displacement
+        let op1 = Operand::Register(REGISTER_TABLE[w_bit as usize][reg]);
+
+        let op2 = if mod_value == 0b11 {
+            Operand::Register(REGISTER_TABLE[w_bit as usize][rm])
         } else {
-            Ok((rm, reg))
-        }
+            // 00 memory mode, no displacemnt expecet when R/M = 110 then 16 bit displaycement
+            // 01 memory mode 8 bit displacement
+            // 10 memory mode 16 bit displacement
+            let mut ea = if mod_value == 0 && rm == 0b110 {
+                EffectiveAddress {
+                    address_form: AddressForm::DirectAddress,
+                    displacement: 0,
+                    bytes_to_read: 2,
+                }
+            } else {
+                EffectiveAddress {
+                    address_form: EFFECTIVE_ADDRESS_FORM_TABLE
+                        [rm % EFFECTIVE_ADDRESS_FORM_TABLE.len()],
+                    displacement: 0,
+                    bytes_to_read: mod_value,
+                }
+            };
+            // low byte first
+            for i in 0..ea.bytes_to_read {
+                ea.displacement |= (self.read_required_byte()? as u16) << (8 * i);
+            }
+            Operand::EffectiveAddress(ea)
+        };
+
+        let (dest, src) = if d_bit == 1 { (op1, op2) } else { (op2, op1) };
+
+        Ok(Instruction::Mov { dest, src })
+    }
+
+    fn decode_imm_to_reg(&mut self, w_bit: u8, reg: u8) -> DecodeResult<Instruction> {
+        // TODO: should I make getting register a funciton?
+        let op1 = Operand::Register(REGISTER_TABLE[w_bit as usize][reg as usize]);
+
+        let imm: u16 = (0..=w_bit).try_fold(0_u16, |acc, i| -> DecodeResult<u16> {
+            Ok(acc | ((self.read_required_byte()? as u16) << (8 * i)))
+        })?;
+
+        Ok(Instruction::Mov {
+            dest: op1,
+            src: Operand::Immediate(imm),
+        })
     }
 }
 
@@ -256,10 +361,7 @@ impl<I: Iterator<Item = std::io::Result<u8>>> std::fmt::Display for Decoder<I> {
 
 #[test]
 fn test_decode() {
-    let mut decoder = Decoder::new(
-        vec![Ok(0x89), Ok(0xD9)].into_iter(),
-        16,
-    );
+    let mut decoder = Decoder::new(vec![Ok(0x89), Ok(0xD9)].into_iter(), 16);
 
     decoder.decode().unwrap();
 
@@ -274,23 +376,14 @@ fn test_decode() {
 
 #[test]
 fn test_unexpected_eof() {
-    let mut decoder = Decoder::new(
-        vec![Ok(0x89)].into_iter(),
-        16,
-    );
+    let mut decoder = Decoder::new(vec![Ok(0x89)].into_iter(), 16);
 
-    assert!(matches!(
-        decoder.decode(),
-        Err(DecodeError::UnexpectedEof)
-    ));
+    assert!(matches!(decoder.decode(), Err(DecodeError::UnexpectedEof)));
 }
 
 #[test]
 fn test_unsupported_opcode() {
-    let mut decoder = Decoder::new(
-        vec![Ok(0x90)].into_iter(),
-        16,
-    );
+    let mut decoder = Decoder::new(vec![Ok(0x90)].into_iter(), 16);
 
     assert!(matches!(
         decoder.decode(),
@@ -300,11 +393,14 @@ fn test_unsupported_opcode() {
 
 #[test]
 fn test_empty_input() {
-    let mut decoder = Decoder::new(
-        std::iter::empty(),
-        16,
-    );
+    let mut decoder = Decoder::new(std::iter::empty(), 16);
 
     assert!(decoder.decode().is_ok());
     assert!(decoder.instructions.is_empty());
+}
+
+#[test]
+fn test_throwawa() {
+    let mut decoder = Decoder::new([0x8A_u8, 0x80, 0x87, 0x13].into_iter().map(Ok), 16);
+    decoder.decode().unwrap()
 }
