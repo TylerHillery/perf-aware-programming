@@ -44,8 +44,8 @@ const EFFECTIVE_ADDRESS_FORM_TABLE: [(Register, Option<Register>); 8] = [
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OpCodeByte {
-    MovRegMemToFromReg { d_bit: u8, w_bit: u8 },
-    MovImmToReg { w_bit: u8, reg: u8 },
+    MovRegMemToFromReg { reg_is_dest: bool, width: Width},
+    MovImmToReg { width: Width, reg: u8 },
 }
 
 pub struct Decoder<I: Iterator<Item = io::Result<u8>>> {
@@ -119,16 +119,19 @@ impl<I: Iterator<Item = io::Result<u8>>> Decoder<I> {
         Ok(u16::from_le_bytes([low, high]))
     }
 
-    fn read_immediate(&mut self, w_bit: u8) -> DecodeResult<u16> {
-        if w_bit == 0 {
-            Ok(self.read_required_byte()? as u16)
-        } else {
-            Ok(self.read_required_u16()?)
+    fn read_immediate(&mut self, width: Width) -> DecodeResult<u16> {
+        match width {
+            Width::Byte => Ok(self.read_required_byte()? as u16),
+            Width::Word => self.read_required_u16(),
         }
     }
 }
 
 impl<I: Iterator<Item = io::Result<u8>>> Decoder<I> {
+    fn decode_register_operand(width: Width, reg: u8) -> Operand {
+        Operand::Register(REGISTER_TABLE[width.table_index()][reg as usize])
+    } 
+
     fn decode_opcode_byte(&mut self) -> DecodeResult<Option<OpCodeByte>> {
         let offset = self.offset();
 
@@ -139,11 +142,11 @@ impl<I: Iterator<Item = io::Result<u8>>> Decoder<I> {
 
         match byte {
             byte if byte >> 2 == 0b100010 => Ok(Some(OpCodeByte::MovRegMemToFromReg {
-                d_bit: (byte >> 1) & 1,
-                w_bit: byte & 1,
+                reg_is_dest: (byte & 0b10) != 0,
+                width: Width::from_w_bit((byte & 1) != 0),
             })),
             byte if byte >> 4 == 0b1011 => Ok(Some(OpCodeByte::MovImmToReg {
-                w_bit: (byte >> 3) & 1,
+                width: Width::from_w_bit((byte & 0b1000) != 0),
                 reg: byte & 0b111,
             })),
             _ => Err(DecodeError::UnsupportedOpcode { byte, offset }),
@@ -152,57 +155,70 @@ impl<I: Iterator<Item = io::Result<u8>>> Decoder<I> {
 
     fn dispatch_opcode_byte(&mut self, opcode_byte: OpCodeByte) -> DecodeResult<Operation> {
         match opcode_byte {
-            OpCodeByte::MovRegMemToFromReg { d_bit, w_bit } => {
-                self.decode_mov_reg_mem_to_from_reg(d_bit, w_bit)
+            OpCodeByte::MovRegMemToFromReg { reg_is_dest, width} => {
+                self.decode_mov_reg_mem_to_from_reg(reg_is_dest, width)
             }
-            OpCodeByte::MovImmToReg { w_bit, reg } => self.decode_mov_imm_to_reg(w_bit, reg),
+            OpCodeByte::MovImmToReg { width, reg } => self.decode_mov_imm_to_reg(width, reg),
         }
     }
 
-    fn decode_mov_reg_mem_to_from_reg(&mut self, d_bit: u8, w_bit: u8) -> DecodeResult<Operation> {
+    fn decode_imm_operand(&mut self, width: Width) -> DecodeResult<Operand> {
+        Ok(Operand::Immediate(self.read_immediate(width)?)) 
+    }
+
+    fn decode_rm_operand(&mut self, mod_value: u8, rm: u8, width: Width) -> DecodeResult<Operand> {
+        if mod_value == 0b11 {
+            return Ok(Self::decode_register_operand(width, rm)); 
+        }
+
+        if mod_value == 0b00 && rm == 0b110 {
+            return Ok(Operand::Memory {
+                address: EffectiveAddress::Direct(self.read_required_u16()?),
+                width,
+            });
+        }
+
+        let (base, index) = EFFECTIVE_ADDRESS_FORM_TABLE[rm as usize];
+
+        let displacement = match mod_value {
+            0b00 => 0,
+            0b01 => self.read_required_byte()? as i8 as i16,
+            0b10 => self.read_required_u16()? as i16,
+            _ => unreachable!(),
+        };
+
+        Ok(Operand::Memory {
+            address: EffectiveAddress::Registers {
+                base,
+                index,
+                displacement,
+            },
+            width,
+        })
+    }
+
+    fn decode_mov_reg_mem_to_from_reg(&mut self, reg_is_dest: bool, width: Width) -> DecodeResult<Operation> {
         let byte = self.read_required_byte()?;
 
         let mod_value = byte >> 6;
-        let reg: usize = ((byte >> 3) & 0b111) as usize;
-        let rm: usize = (byte & 0b111) as usize;
+        let reg = (byte >> 3) & 0b111;
+        let rm = byte & 0b111;
 
-        let width = Width::from_w_bit(w_bit);
+        let reg_op = Self::decode_register_operand(width, reg);
+        let rm_op = self.decode_rm_operand(mod_value, rm, width)?;
 
-        let op1 = Operand::Register(REGISTER_TABLE[w_bit as usize][reg]);
-
-        let op2 = if mod_value == 0b11 {
-            Operand::Register(REGISTER_TABLE[w_bit as usize][rm])
-        } else if mod_value == 0b00 && rm == 0b110 {
-            Operand::Memory {
-                address: EffectiveAddress::Direct(self.read_required_u16()?),
-                width,
-            }
+        let (dest, src) = if reg_is_dest {
+            (reg_op, rm_op)
         } else {
-            let (base, index) = EFFECTIVE_ADDRESS_FORM_TABLE[rm];
-            let displacement = match mod_value {
-                0b00 => 0,
-                0b01 => self.read_required_byte()? as i8 as i16,
-                0b10 => self.read_required_u16()? as i16,
-                _ => unreachable!(),
-            };
-            Operand::Memory {
-                address: EffectiveAddress::Registers {
-                    base,
-                    index,
-                    displacement,
-                },
-                width,
-            }
+            (rm_op, reg_op)
         };
-
-        let (dest, src) = if d_bit == 1 { (op1, op2) } else { (op2, op1) };
 
         Ok(Operation::Mov { dest, src })
     }
 
-    fn decode_mov_imm_to_reg(&mut self, w_bit: u8, reg: u8) -> DecodeResult<Operation> {
-        let dest = Operand::Register(REGISTER_TABLE[w_bit as usize][reg as usize]);
-        let src = Operand::Immediate(self.read_immediate(w_bit)?);
+    fn decode_mov_imm_to_reg(&mut self, width: Width, reg: u8) -> DecodeResult<Operation> {
+        let dest = Self::decode_register_operand(width, reg);
+        let src = self.decode_imm_operand(width)?;
 
         Ok(Operation::Mov { dest, src })
     }
@@ -299,5 +315,4 @@ mod tests {
         assert!(decoder.decode().is_ok());
         assert!(decoder.instructions.is_empty());
     }
-
 }

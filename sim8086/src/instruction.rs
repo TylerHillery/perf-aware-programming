@@ -8,11 +8,18 @@ pub enum Width {
 }
 
 impl Width {
-    pub(crate) fn from_w_bit(w_bit: u8) -> Self {
-        match w_bit {
-            0 => Self::Byte,
-            1 => Self::Word,
-            _ => unreachable!("Invalid width bit"),
+    pub(crate) fn from_w_bit(w_bit: bool) -> Self {
+        if w_bit {
+            Self::Word
+        } else {
+            Self::Byte
+        }
+    }
+
+    pub(crate) fn table_index(self) -> usize {
+        match self {
+            Self::Byte => 0,
+            Self::Word => 1,
         }
     }
 }
