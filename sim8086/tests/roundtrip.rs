@@ -36,7 +36,21 @@ fn roundtrip(fixture: &Path) -> datatest_stable::Result<()> {
 
     let reader = BufReader::new(File::open(&original)?);
     let mut decoder = Decoder::new(reader.bytes(), 16);
-    decoder.decode()?;
+
+    if let Err(error) = decoder.decode() {
+        let mut listing = Vec::new();
+
+        decoder.write_listing(&mut listing)?;
+
+        panic!(
+            "Decoding failed for {}\n\n\
+            DECODED INSTRUCTIONS:\n{}\n\
+            ERROR:\n{}",
+            fixture.display(),
+            String::from_utf8_lossy(&listing),
+            error,
+        );
+    }
 
     fs::write(&decoded, format!("{decoder}\n"))?;
 
