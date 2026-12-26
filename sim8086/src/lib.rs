@@ -93,73 +93,88 @@ const REGISTER_TABLE: [[Register; 8]; 2] = [
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Operand {
-    Register(Register),
-    EffectiveAddress(EffectiveAddress),
-    Immediate(u16),
+enum Width {
+    Byte,
+    Word,
+}
+
+impl Width {
+    fn from_w_bit(w_bit: u8) -> Self {
+        match w_bit {
+            0 => Self::Byte,
+            1 => Self::Word,
+            _ => unreachable!("Invalid width bit"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AddressForm {
-    BxPlusSi,
-    BxPlusDi,
-    BpPlusSi,
-    BpPlusDi,
-    Si,
-    Di,
-    DirectAddress,
-    Bp,
-    Bx,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct EffectiveAddress {
-    address_form: AddressForm,
-    displacement: u16,
-    bytes_to_read: u8,
+pub enum EffectiveAddress {
+    Direct(u16),
+    Registers {
+        base: Register,
+        index: Option<Register>,
+        displacement: i16,
+    },
 }
 
 impl std::fmt::Display for EffectiveAddress {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "[")?;
+        match self {
+            Self::Direct(address) => {
+                write!(f, "[{address}]")
+            }
 
-        match self.address_form {
-            AddressForm::BxPlusSi => write!(f, "{} + {}", Register::Bx, Register::Si)?,
-            AddressForm::BxPlusDi => write!(f, "{} + {}", Register::Bx, Register::Di)?,
-            AddressForm::BpPlusSi => write!(f, "{} + {}", Register::Bp, Register::Si)?,
-            AddressForm::BpPlusDi => write!(f, "{} + {}", Register::Bp, Register::Di)?,
-            AddressForm::Si => write!(f, "{}", Register::Si)?,
-            AddressForm::Di => write!(f, "{}", Register::Di)?,
-            AddressForm::DirectAddress => write!(f, "{}", self.displacement)?,
-            AddressForm::Bp => write!(f, "{}", Register::Bp)?,
-            AddressForm::Bx => write!(f, "{}", Register::Bp)?,
-        };
+            Self::Registers {
+                base,
+                index,
+                displacement,
+            } => {
+                write!(f, "[{base}")?;
 
-        if self.displacement > 0 && self.address_form != AddressForm::DirectAddress {
-            write!(f, " + {}", self.displacement)?;
+                if let Some(index) = index {
+                    write!(f, " + {index}")?;
+                }
+
+                if *displacement > 0 {
+                    write!(f, " + {displacement}")?;
+                } else if *displacement < 0 {
+                    write!(f, " - {}", displacement.unsigned_abs())?;
+                }
+
+                write!(f, "]")
+            }
         }
-
-        write!(f, "]")
     }
 }
 
-const EFFECTIVE_ADDRESS_FORM_TABLE: [AddressForm; 8] = [
-    AddressForm::BxPlusSi,
-    AddressForm::BxPlusDi,
-    AddressForm::BpPlusSi,
-    AddressForm::BpPlusDi,
-    AddressForm::Si,
-    AddressForm::Di,
-    AddressForm::Bp,
-    AddressForm::Bx,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Operand {
+    Register(Register),
+    Immediate(u16),
+    Memory {
+        address: EffectiveAddress,
+        width: Width,
+    },
+}
+
+const EFFECTIVE_ADDRESS_FORM_TABLE: [(Register, Option<Register>); 8] = [
+    (Register::Bx, Some(Register::Si)),
+    (Register::Bx, Some(Register::Di)),
+    (Register::Bp, Some(Register::Si)),
+    (Register::Bp, Some(Register::Di)),
+    (Register::Si, None),
+    (Register::Di, None),
+    (Register::Bp, None),
+    (Register::Bx, None),
 ];
 
 impl std::fmt::Display for Operand {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Register(reg) => write!(f, "{reg}"),
-            Self::EffectiveAddress(add) => write!(f, "{add}"),
             Self::Immediate(imm) => write!(f, "{imm}"),
+            Self::Memory { address, .. } => write!(f, "{address}"),
         }
     }
 }
@@ -248,6 +263,20 @@ impl<I: Iterator<Item = std::io::Result<u8>>> Decoder<I> {
         self.read_byte()?.ok_or(DecodeError::UnexpectedEof)
     }
 
+    fn read_required_u16(&mut self) -> DecodeResult<u16> {
+        let low = self.read_required_byte()?;
+        let high = self.read_required_byte()?;
+        Ok(u16::from_le_bytes([low, high]))
+    }
+
+    fn read_immediate(&mut self, w_bit: u8) -> DecodeResult<u16> {
+        if w_bit == 0 {
+            Ok(self.read_required_byte()? as u16)
+        } else {
+            Ok(self.read_required_u16()?)
+        }
+    }
+
     pub fn decode(&mut self) -> DecodeResult<()> {
         while let Some(opcode_byte) = self.decode_opcode_byte()? {
             let instruction = self.dispatch_opcode_byte(opcode_byte)?;
@@ -292,38 +321,36 @@ impl<I: Iterator<Item = std::io::Result<u8>>> Decoder<I> {
         let byte = self.read_required_byte()?;
 
         let mod_value = byte >> 6;
-
         let reg: usize = ((byte >> 3) & 0b111) as usize;
         let rm: usize = (byte & 0b111) as usize;
 
-        // 11 register mode no displacement
+        let width = Width::from_w_bit(w_bit);
+
         let op1 = Operand::Register(REGISTER_TABLE[w_bit as usize][reg]);
 
         let op2 = if mod_value == 0b11 {
             Operand::Register(REGISTER_TABLE[w_bit as usize][rm])
-        } else {
-            // 00 memory mode, no displacemnt expecet when R/M = 110 then 16 bit displaycement
-            // 01 memory mode 8 bit displacement
-            // 10 memory mode 16 bit displacement
-            let mut ea = if mod_value == 0 && rm == 0b110 {
-                EffectiveAddress {
-                    address_form: AddressForm::DirectAddress,
-                    displacement: 0,
-                    bytes_to_read: 2,
-                }
-            } else {
-                EffectiveAddress {
-                    address_form: EFFECTIVE_ADDRESS_FORM_TABLE
-                        [rm % EFFECTIVE_ADDRESS_FORM_TABLE.len()],
-                    displacement: 0,
-                    bytes_to_read: mod_value,
-                }
-            };
-            // low byte first
-            for i in 0..ea.bytes_to_read {
-                ea.displacement |= (self.read_required_byte()? as u16) << (8 * i);
+        } else if mod_value == 0b00 && rm == 0b110 {
+            Operand::Memory {
+                address: EffectiveAddress::Direct(self.read_required_u16()?),
+                width,
             }
-            Operand::EffectiveAddress(ea)
+        } else {
+            let (base, index) = EFFECTIVE_ADDRESS_FORM_TABLE[rm];
+            let displacement = match mod_value {
+                0b00 => 0,
+                0b01 => self.read_required_byte()? as i8 as i16,
+                0b10 => self.read_required_u16()? as i16,
+                _ => unreachable!(),
+            };
+            Operand::Memory {
+                address: EffectiveAddress::Registers {
+                    base,
+                    index,
+                    displacement,
+                },
+                width,
+            }
         };
 
         let (dest, src) = if d_bit == 1 { (op1, op2) } else { (op2, op1) };
@@ -332,17 +359,10 @@ impl<I: Iterator<Item = std::io::Result<u8>>> Decoder<I> {
     }
 
     fn decode_imm_to_reg(&mut self, w_bit: u8, reg: u8) -> DecodeResult<Instruction> {
-        // TODO: should I make getting register a funciton?
-        let op1 = Operand::Register(REGISTER_TABLE[w_bit as usize][reg as usize]);
+        let dest = Operand::Register(REGISTER_TABLE[w_bit as usize][reg as usize]);
+        let src = Operand::Immediate(self.read_immediate(w_bit)?);
 
-        let imm: u16 = (0..=w_bit).try_fold(0_u16, |acc, i| -> DecodeResult<u16> {
-            Ok(acc | ((self.read_required_byte()? as u16) << (8 * i)))
-        })?;
-
-        Ok(Instruction::Mov {
-            dest: op1,
-            src: Operand::Immediate(imm),
-        })
+        Ok(Instruction::Mov { dest, src })
     }
 }
 
