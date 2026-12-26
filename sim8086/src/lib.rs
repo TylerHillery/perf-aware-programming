@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 // 8086 encoding reference: opcode / D / W + ModR/M form
 // (Not every 8086 instruction uses this layout.)
 //
@@ -93,7 +95,7 @@ const REGISTER_TABLE: [[Register; 8]; 2] = [
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Width {
+pub enum Width {
     Byte,
     Word,
 }
@@ -180,17 +182,30 @@ impl std::fmt::Display for Operand {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Instruction {
+pub enum Operation {
     Mov { dest: Operand, src: Operand },
 }
 
-impl std::fmt::Display for Instruction {
+impl std::fmt::Display for Operation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Mov { dest, src } => {
                 write!(f, "mov {dest}, {src}")
             }
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Instruction {
+    pub offset: usize,
+    pub length: usize,
+    pub operation: Operation,
+}
+
+impl std::fmt::Display for Instruction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.operation)
     }
 }
 
@@ -203,8 +218,8 @@ enum OpCodeByte {
 #[derive(Debug)]
 pub enum DecodeError {
     Io(std::io::Error),
-    UnexpectedEof,
-    UnsupportedOpcode(u8),
+    UnexpectedEof { offset: usize },
+    UnsupportedOpcode { byte: u8, offset: usize },
 }
 
 impl From<std::io::Error> for DecodeError {
@@ -218,12 +233,16 @@ impl std::fmt::Display for DecodeError {
         match self {
             Self::Io(err) => write!(f, "I/O error: {err}"),
 
-            Self::UnexpectedEof => {
-                write!(f, "Unexpected end of instruction stream")
+            Self::UnexpectedEof { offset } => {
+                write!(f, "Unexpected EOF at offset {offset:#06x}")
             }
 
-            Self::UnsupportedOpcode(byte) => {
-                write!(f, "Unsupported opcode: {byte:#04x}")
+            Self::UnsupportedOpcode { byte, offset } => {
+                write!(
+                    f,
+                    "Unsupported opcode: {byte:#04x} ({byte:08b})) \
+                    at offset {offset:#06x} ({offset})"
+                )
             }
         }
     }
@@ -243,6 +262,7 @@ type DecodeResult<T> = Result<T, DecodeError>;
 pub struct Decoder<I: Iterator<Item = std::io::Result<u8>>> {
     bytes: I,
     bitmode: u8,
+    raw_bytes: Vec<u8>,
     instructions: Vec<Instruction>,
 }
 
@@ -251,16 +271,25 @@ impl<I: Iterator<Item = std::io::Result<u8>>> Decoder<I> {
         Self {
             bytes,
             bitmode,
+            raw_bytes: Vec::new(),
             instructions: Vec::new(),
         }
     }
 
     fn read_byte(&mut self) -> DecodeResult<Option<u8>> {
-        Ok(self.bytes.next().transpose()?)
+        let byte = self.bytes.next().transpose()?;
+
+        if let Some(byte) = byte {
+            self.raw_bytes.push(byte);
+        }
+
+        Ok(byte)
     }
 
     fn read_required_byte(&mut self) -> DecodeResult<u8> {
-        self.read_byte()?.ok_or(DecodeError::UnexpectedEof)
+        self.read_byte()?.ok_or(DecodeError::UnexpectedEof {
+            offset: self.offset(),
+        })
     }
 
     fn read_required_u16(&mut self) -> DecodeResult<u16> {
@@ -277,15 +306,60 @@ impl<I: Iterator<Item = std::io::Result<u8>>> Decoder<I> {
         }
     }
 
+    pub fn last_instruction(&self) -> Option<&Instruction> {
+        self.instructions.last()
+    }
+
+    pub fn offset(&self) -> usize {
+        self.raw_bytes.len()
+    }
+
+    pub fn write_listing(
+        &self,
+        out: &mut impl std::io::Write,
+    ) -> std::io::Result<()> {
+        for instruction in &self.instructions {
+            let start = instruction.offset;
+            let end = start + instruction.length;
+
+            let bytes = &self.raw_bytes[start..end];
+
+            write!(out, "{start:04x}  ")?;
+
+            for byte in bytes {
+                write!(out, "{byte:02x} ")?;
+            }
+
+            for _ in bytes.len()..6 {
+                write!(out, "   ")?;
+            }
+
+            writeln!(out, "{instruction}")?;
+        }
+
+        Ok(())
+    }
+
     pub fn decode(&mut self) -> DecodeResult<()> {
-        while let Some(opcode_byte) = self.decode_opcode_byte()? {
-            let instruction = self.dispatch_opcode_byte(opcode_byte)?;
-            self.instructions.push(instruction);
+        loop {
+            let offset = self.offset();
+            let Some(opcode) = self.decode_opcode_byte()? else {
+                break;
+            };
+            let operation = self.dispatch_opcode_byte(opcode)?;
+            let length = self.offset() - offset;
+            self.instructions.push(Instruction {
+                offset,
+                length,
+                operation,
+            })
         }
         Ok(())
     }
 
     fn decode_opcode_byte(&mut self) -> DecodeResult<Option<OpCodeByte>> {
+        let offset = self.offset();
+
         let Some(byte) = self.read_byte()? else {
             // end of byte stream
             return Ok(None);
@@ -300,11 +374,11 @@ impl<I: Iterator<Item = std::io::Result<u8>>> Decoder<I> {
                 w_bit: (byte >> 3) & 1,
                 reg: byte & 0b111,
             })),
-            _ => Err(DecodeError::UnsupportedOpcode(byte)),
+            _ => Err(DecodeError::UnsupportedOpcode { byte, offset }),
         }
     }
 
-    fn dispatch_opcode_byte(&mut self, opcode_byte: OpCodeByte) -> DecodeResult<Instruction> {
+    fn dispatch_opcode_byte(&mut self, opcode_byte: OpCodeByte) -> DecodeResult<Operation> {
         match opcode_byte {
             OpCodeByte::MovRegMemToFromReg { d_bit, w_bit } => {
                 self.decode_mov_reg_mem_to_from_reg(d_bit, w_bit)
@@ -313,11 +387,7 @@ impl<I: Iterator<Item = std::io::Result<u8>>> Decoder<I> {
         }
     }
 
-    fn decode_mov_reg_mem_to_from_reg(
-        &mut self,
-        d_bit: u8,
-        w_bit: u8,
-    ) -> DecodeResult<Instruction> {
+    fn decode_mov_reg_mem_to_from_reg(&mut self, d_bit: u8, w_bit: u8) -> DecodeResult<Operation> {
         let byte = self.read_required_byte()?;
 
         let mod_value = byte >> 6;
@@ -355,14 +425,14 @@ impl<I: Iterator<Item = std::io::Result<u8>>> Decoder<I> {
 
         let (dest, src) = if d_bit == 1 { (op1, op2) } else { (op2, op1) };
 
-        Ok(Instruction::Mov { dest, src })
+        Ok(Operation::Mov { dest, src })
     }
 
-    fn decode_imm_to_reg(&mut self, w_bit: u8, reg: u8) -> DecodeResult<Instruction> {
+    fn decode_imm_to_reg(&mut self, w_bit: u8, reg: u8) -> DecodeResult<Operation> {
         let dest = Operand::Register(REGISTER_TABLE[w_bit as usize][reg as usize]);
         let src = Operand::Immediate(self.read_immediate(w_bit)?);
 
-        Ok(Instruction::Mov { dest, src })
+        Ok(Operation::Mov { dest, src })
     }
 }
 
@@ -381,33 +451,52 @@ impl<I: Iterator<Item = std::io::Result<u8>>> std::fmt::Display for Decoder<I> {
 
 #[test]
 fn test_decode() {
-    let mut decoder = Decoder::new(vec![Ok(0x89), Ok(0xD9)].into_iter(), 16);
+    let mut decoder = Decoder::new(
+        vec![Ok(0x89), Ok(0xD9)].into_iter(),
+        16,
+    );
 
     decoder.decode().unwrap();
 
     assert_eq!(
         decoder.instructions,
-        vec![Instruction::Mov {
-            dest: Operand::Register(Register::Cx),
-            src: Operand::Register(Register::Bx),
+        vec![Instruction {
+            offset: 0,
+            length: 2,
+            operation: Operation::Mov {
+                dest: Operand::Register(Register::Cx),
+                src: Operand::Register(Register::Bx),
+            },
         }]
     );
 }
 
 #[test]
 fn test_unexpected_eof() {
-    let mut decoder = Decoder::new(vec![Ok(0x89)].into_iter(), 16);
+    let mut decoder = Decoder::new(
+        vec![Ok(0x89)].into_iter(),
+        16,
+    );
 
-    assert!(matches!(decoder.decode(), Err(DecodeError::UnexpectedEof)));
+    assert!(matches!(
+        decoder.decode(),
+        Err(DecodeError::UnexpectedEof { offset: 1 })
+    ));
 }
 
 #[test]
 fn test_unsupported_opcode() {
-    let mut decoder = Decoder::new(vec![Ok(0x90)].into_iter(), 16);
+    let mut decoder = Decoder::new(
+        vec![Ok(0x90)].into_iter(),
+        16,
+    );
 
     assert!(matches!(
         decoder.decode(),
-        Err(DecodeError::UnsupportedOpcode(0x90))
+        Err(DecodeError::UnsupportedOpcode {
+            byte: 0x90,
+            offset: 0,
+        })
     ));
 }
 
