@@ -5,6 +5,7 @@ pub enum DecodeError {
     Io(io::Error),
     UnexpectedEof { offset: usize },
     UnsupportedOpcode { byte: u8, offset: usize },
+    UnsupportedMnemonic { byte: u8, offset: usize},
 }
 
 pub type DecodeResult<T> = Result<T, DecodeError>;
@@ -28,6 +29,14 @@ impl fmt::Display for DecodeError {
                 write!(
                     f,
                     "Unsupported opcode: {byte:#04x} ({byte:08b})) \
+                    at offset {offset:#06x} ({offset})"
+                )
+            }
+
+            Self::UnsupportedMnemonic { byte, offset } => {
+                write!(
+                    f,
+                    "Unsupported mnemonic: {byte:#04x} ({byte:08b})) \
                     at offset {offset:#06x} ({offset})"
                 )
             }

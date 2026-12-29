@@ -1,4 +1,4 @@
-use crate::register::Register;
+use crate::{register::Register, mnemonic::Mnemonic};
 use std::fmt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,7 +39,7 @@ pub enum EffectiveAddress {
     Registers {
         base: Register,
         index: Option<Register>,
-        displacement: i16,
+        displacement: Option<i16>,
     },
 }
 
@@ -61,10 +61,10 @@ impl fmt::Display for EffectiveAddress {
                     write!(f, " + {index}")?;
                 }
 
-                if *displacement > 0 {
-                    write!(f, " + {displacement}")?;
-                } else if *displacement < 0 {
-                    write!(f, " - {}", displacement.unsigned_abs())?;
+                match displacement {
+                    Some(n) if *n < 0 => write!(f, " - {}", n.unsigned_abs())?,
+                    Some(n) => write!(f, " + {n}")?,
+                    None => {}
                 }
 
                 write!(f, "]")
@@ -76,7 +76,7 @@ impl fmt::Display for EffectiveAddress {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Operand {
     Register(Register),
-    Immediate{value: u16, width: Width, display_width: bool, display_brackets: bool},
+    Immediate{value: u16, width: Width},
     Memory {
         address: EffectiveAddress,
         width: Width,
@@ -93,24 +93,7 @@ impl fmt::Display for Operand {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Register(reg) => write!(f, "{reg}"),
-            Self::Immediate{value, width, display_width, display_brackets} => {
-                if *display_brackets {
-                    write!(f, "[")?;
-                }
-
-                if *display_width {
-                    write!(f, "{width} ")?;
-                }                 
-                
-                write!(f, "{value}")?;
-
-                if *display_brackets {
-                    write!(f, "]")?;
-                }
-
-                Ok(())
-            },
-
+            Self::Immediate{value, ..} => write!(f, "{value}"),
             Self::Memory { address, .. } => write!(f, "{address}"),
         }
     }
@@ -118,14 +101,17 @@ impl fmt::Display for Operand {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Operation {
-    Mov { dest: Operand, src: Operand },
+    Binary{ mnemonic: Mnemonic, dest: Operand, src: Operand },
 }
 
 impl fmt::Display for Operation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Mov { dest, src } => {
-                write!(f, "mov {dest}, {src}")
+            Self::Binary {mnemonic, dest, src } => {
+                if let (Operand::Memory { width, .. }, Operand::Immediate { .. }) = (dest, src) {
+                    return write!(f, "{mnemonic} {width} {dest}, {src}");
+                }
+                write!(f, "{mnemonic} {dest}, {src}")
             }
         }
     }

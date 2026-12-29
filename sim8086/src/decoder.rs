@@ -3,6 +3,7 @@ use std::{fmt, io};
 use crate::{
     error::{DecodeError, DecodeResult},
     instruction::{EffectiveAddress, Instruction, Operand, Operation, Width},
+    mnemonic::Mnemonic,
     register::Register,
 };
 
@@ -42,12 +43,54 @@ const EFFECTIVE_ADDRESS_FORM_TABLE: [(Register, Option<Register>); 8] = [
     (Register::Bx, None),
 ];
 
+// 000 Add
+// 001 Or
+// 010 Adc
+// 011 Sbb
+// 100 And // 101 Sub
+// 110 Xor
+// 111 Cmp
+const MNEMONIC_TABLE: [Option<Mnemonic>; 8] = [
+    Some(Mnemonic::Add),
+    None, // TODO: OR:
+    None, // TODO: ADC: add with carry
+    None, // TODO: SBB: subtract with borrow
+    None, // TODO: And: Multiply
+    Some(Mnemonic::Sub),
+    None, // TODO: XOR
+    Some(Mnemonic::Cmp),
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OpCodeByte {
-    MovRegMemToFromReg { reg_is_dest: bool, width: Width },
-    MovImmToRegMem { width: Width },
-    MovImmToReg { width: Width, reg: u8 },
-    MovMemToFromAcc { mem_is_dest: bool, width: Width },
+    MovRegMemToFromReg {
+        reg_is_dest: bool,
+        width: Width,
+    },
+    MovImmToRegMem {
+        width: Width,
+    },
+    MovImmToReg {
+        width: Width,
+        reg: u8,
+    },
+    MovMemToFromAcc {
+        mem_is_dest: bool,
+        width: Width,
+    },
+    GenericRegMemWithRegToEither {
+        mnemonic: Mnemonic,
+        reg_is_dest: bool,
+        width: Width,
+    },
+    GenericImmToRegMem {
+        sign_extend: bool,
+        width: Width,
+    },
+    GenericImmToAcc {
+        mnemonic: Mnemonic,
+        width: Width,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,6 +116,7 @@ impl AddressingMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ModRm {
     addressing_mode: AddressingMode,
+    // TODO: coudl be reg or mnemnoic
     reg: u8,
     rm: u8,
 }
@@ -180,6 +224,13 @@ impl<I: Iterator<Item = io::Result<u8>>> Decoder<I> {
         Operand::Register(REGISTER_TABLE[width.table_index()][reg as usize])
     }
 
+    fn decode_mnemonic_byte(&self, byte: u8) -> DecodeResult<Mnemonic> {
+        MNEMONIC_TABLE[byte as usize].ok_or(DecodeError::UnsupportedMnemonic {
+            byte,
+            offset: self.offset(),
+        })
+    }
+
     fn decode_opcode_byte(&mut self) -> DecodeResult<Option<OpCodeByte>> {
         let offset = self.offset();
 
@@ -204,6 +255,23 @@ impl<I: Iterator<Item = io::Result<u8>>> Decoder<I> {
                 mem_is_dest: (byte & 0b10) != 0,
                 width: Width::from_w_bit((byte & 1) != 0),
             })),
+            byte if byte >> 6 == 0b00 && (byte >> 2 & 1) == 0 => {
+                Ok(Some(OpCodeByte::GenericRegMemWithRegToEither {
+                    mnemonic: self.decode_mnemonic_byte((byte >> 3) & 0b111)?,
+                    reg_is_dest: (byte & 0b10) != 0,
+                    width: Width::from_w_bit((byte & 1) != 0),
+                }))
+            }
+            byte if byte >> 2 == 0b100000 => Ok(Some(OpCodeByte::GenericImmToRegMem {
+                sign_extend: (byte & 0b10) != 0,
+                width: Width::from_w_bit(byte & 1 != 0),
+            })),
+            byte if byte >> 6 == 0b00 && (byte >> 2 & 1) == 1 => {
+                Ok(Some(OpCodeByte::GenericImmToAcc {
+                    mnemonic: self.decode_mnemonic_byte((byte >> 3) & 0b111)?,
+                    width: Width::from_w_bit((byte & 1) != 0),
+                }))
+            }
             _ => Err(DecodeError::UnsupportedOpcode { byte, offset }),
         }
     }
@@ -211,12 +279,25 @@ impl<I: Iterator<Item = io::Result<u8>>> Decoder<I> {
     fn dispatch_opcode_byte(&mut self, opcode_byte: OpCodeByte) -> DecodeResult<Operation> {
         match opcode_byte {
             OpCodeByte::MovRegMemToFromReg { reg_is_dest, width } => {
-                self.decode_mov_reg_mem_to_from_reg(reg_is_dest, width)
+                self.decode_generic_reg_mem_with_reg_to_either(Mnemonic::Mov, reg_is_dest, width)
             }
-            OpCodeByte::MovImmToRegMem { width } => self.decode_move_imm_to_reg_mem(width),
+            OpCodeByte::MovImmToRegMem { width } => {
+                self.decode_generic_imm_to_reg_mem(false, width, Some(Mnemonic::Mov))
+            }
             OpCodeByte::MovImmToReg { width, reg } => self.decode_mov_imm_to_reg(width, reg),
             OpCodeByte::MovMemToFromAcc { mem_is_dest, width } => {
                 self.decode_mov_mem_to_from_acc(mem_is_dest, width)
+            }
+            OpCodeByte::GenericRegMemWithRegToEither {
+                mnemonic,
+                reg_is_dest,
+                width,
+            } => self.decode_generic_reg_mem_with_reg_to_either(mnemonic, reg_is_dest, width),
+            OpCodeByte::GenericImmToRegMem { sign_extend, width } => {
+                self.decode_generic_imm_to_reg_mem(sign_extend, width, None)
+            }
+            OpCodeByte::GenericImmToAcc { mnemonic, width } => {
+                self.decode_generic_imm_to_acc(mnemonic, width)
             }
         }
     }
@@ -224,14 +305,17 @@ impl<I: Iterator<Item = io::Result<u8>>> Decoder<I> {
     fn decode_imm_operand(
         &mut self,
         width: Width,
-        display_width: bool,
-        display_brackets: bool,
+        sign_extend: bool,
     ) -> DecodeResult<Operand> {
+        let value = if sign_extend && width == Width::Word {
+            self.read_required_byte()? as i8 as i16 as u16
+        } else {
+            self.read_immediate(width)?
+        };
+
         Ok(Operand::Immediate {
-            value: self.read_immediate(width)?,
+            value,
             width,
-            display_width,
-            display_brackets,
         })
     }
     fn decode_rm_operand(
@@ -252,11 +336,11 @@ impl<I: Iterator<Item = io::Result<u8>>> Decoder<I> {
                 });
             }
 
-            AddressingMode::MemZeroDis => 0,
+            AddressingMode::MemZeroDis => None,
 
-            AddressingMode::Mem8BitDis => self.read_required_byte()? as i8 as i16,
+            AddressingMode::Mem8BitDis => Some(self.read_required_byte()? as i8 as i16),
 
-            AddressingMode::Mem16bitDis => self.read_required_u16()? as i16,
+            AddressingMode::Mem16bitDis => Some(self.read_required_u16()? as i16),
         };
 
         let (base, index) = EFFECTIVE_ADDRESS_FORM_TABLE[rm as usize];
@@ -271,53 +355,88 @@ impl<I: Iterator<Item = io::Result<u8>>> Decoder<I> {
         })
     }
 
-    fn decode_mov_reg_mem_to_from_reg(
-        &mut self,
-        reg_is_dest: bool,
-        width: Width,
-    ) -> DecodeResult<Operation> {
-        let modrm = self.read_modrm()?;
-
-        let reg_op = Self::decode_register_operand(width, modrm.reg);
-        let rm_op = self.decode_rm_operand(modrm.addressing_mode, modrm.rm, width)?;
-
-        let (dest, src) = if reg_is_dest {
-            (reg_op, rm_op)
-        } else {
-            (rm_op, reg_op)
-        };
-
-        Ok(Operation::Mov { dest, src })
-    }
-
     fn decode_mov_mem_to_from_acc(
         &mut self,
         mem_is_dest: bool,
         width: Width,
     ) -> DecodeResult<Operation> {
         let acc = Operand::new_reg_acc();
-        let mem = self.decode_imm_operand(width, false, true)?;
+        let mem = Operand::Memory {
+            address: EffectiveAddress::Direct(self.read_required_u16()?),
+            width,
+        };
 
         let (dest, src) = if mem_is_dest { (mem, acc) } else { (acc, mem) };
 
-        Ok(Operation::Mov { dest, src })
-    }
-
-    fn decode_move_imm_to_reg_mem(&mut self, width: Width) -> DecodeResult<Operation> {
-        let modrm = self.read_modrm()?;
-        let rm_op = self.decode_rm_operand(modrm.addressing_mode, modrm.rm, width)?;
-        let imm = self.decode_imm_operand(width, true, false)?;
-        Ok(Operation::Mov {
-            dest: rm_op,
-            src: imm,
+        Ok(Operation::Binary {
+            mnemonic: Mnemonic::Mov,
+            dest,
+            src,
         })
     }
 
     fn decode_mov_imm_to_reg(&mut self, width: Width, reg: u8) -> DecodeResult<Operation> {
         let dest = Self::decode_register_operand(width, reg);
-        let src = self.decode_imm_operand(width, false, false)?;
+        let src = self.decode_imm_operand(width, false)?;
 
-        Ok(Operation::Mov { dest, src })
+        Ok(Operation::Binary {
+            mnemonic: Mnemonic::Mov,
+            dest,
+            src,
+        })
+    }
+
+    fn decode_generic_reg_mem_with_reg_to_either(
+        &mut self,
+        mnemonic: Mnemonic,
+        reg_is_dest: bool,
+        width: Width,
+    ) -> DecodeResult<Operation> {
+        let modrm = self.read_modrm()?;
+        let reg = Self::decode_register_operand(width, modrm.reg);
+        let rm = self.decode_rm_operand(modrm.addressing_mode, modrm.rm, width)?;
+
+        let (dest, src) = if reg_is_dest { (reg, rm) } else { (rm, reg) };
+
+        Ok(Operation::Binary {
+            mnemonic,
+            dest,
+            src,
+        })
+    }
+
+    fn decode_generic_imm_to_reg_mem(
+        &mut self,
+        sign_extend: bool,
+        width: Width,
+        mnemonic: Option<Mnemonic>,
+    ) -> DecodeResult<Operation> {
+        let modrm = self.read_modrm()?;
+        let rm_op = self.decode_rm_operand(modrm.addressing_mode, modrm.rm, width)?;
+        let imm = self.decode_imm_operand(width, sign_extend)?;
+        let mnemonic = match mnemonic {
+            Some(mnemonic) => mnemonic,
+            None => self.decode_mnemonic_byte(modrm.reg)?,
+        };
+        Ok(Operation::Binary {
+            mnemonic,
+            dest: rm_op,
+            src: imm,
+        })
+    }
+
+    fn decode_generic_imm_to_acc(
+        &mut self,
+        mnemonic: Mnemonic,
+        width: Width,
+    ) -> DecodeResult<Operation> {
+        let acc = Operand::new_reg_acc();
+        let imm = self.decode_imm_operand(width, false)?;
+        Ok(Operation::Binary {
+            mnemonic,
+            dest: acc,
+            src: imm,
+        })
     }
 }
 
@@ -375,7 +494,8 @@ mod tests {
             vec![Instruction {
                 offset: 0,
                 length: 2,
-                operation: Operation::Mov {
+                operation: Operation::Binary {
+                    mnemonic: Mnemonic::Mov,
                     dest: Operand::Register(Register::Cx),
                     src: Operand::Register(Register::Bx),
                 },

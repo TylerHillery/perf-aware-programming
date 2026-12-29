@@ -2,6 +2,7 @@ mod decoder;
 mod error;
 mod instruction;
 mod register;
+mod mnemonic;
 
 pub use decoder::Decoder;
 pub use error::{DecodeError, DecodeResult};
