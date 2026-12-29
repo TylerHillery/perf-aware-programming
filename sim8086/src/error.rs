@@ -22,7 +22,7 @@ impl fmt::Display for DecodeError {
 
             Self::UnexpectedEof { offset } => {
                 write!(f, "Unexpected EOF at offset {offset:#06x}")
-            }
+            },
 
             Self::UnsupportedOpcode { byte, offset } => {
                 write!(

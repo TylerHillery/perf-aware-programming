@@ -44,12 +44,52 @@ const EFFECTIVE_ADDRESS_FORM_TABLE: [(Register, Option<Register>); 8] = [
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OpCodeByte {
-    MovRegMemToFromReg { reg_is_dest: bool, width: Width},
+    MovRegMemToFromReg { reg_is_dest: bool, width: Width },
+    MovImmToRegMem { width: Width },
     MovImmToReg { width: Width, reg: u8 },
+    MovMemToFromAcc { mem_is_dest: bool, width: Width },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AddressingMode {
+    MemZeroDis,
+    Mem8BitDis,
+    Mem16bitDis,
+    Register,
+}
+
+impl AddressingMode {
+    fn from_modrm_byte(byte: u8) -> Self {
+        match byte >> 6 {
+            0b00 => Self::MemZeroDis,
+            0b01 => Self::Mem8BitDis,
+            0b10 => Self::Mem16bitDis,
+            0b11 => Self::Register,
+            _ => unreachable!(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ModRm {
+    addressing_mode: AddressingMode,
+    reg: u8,
+    rm: u8,
+}
+
+impl ModRm {
+    fn decode(byte: u8) -> Self {
+        Self {
+            addressing_mode: AddressingMode::from_modrm_byte(byte),
+            reg: (byte >> 3) & 0b111,
+            rm: byte & 0b111,
+        }
+    }
 }
 
 pub struct Decoder<I: Iterator<Item = io::Result<u8>>> {
     bytes: I,
+    // TODO: the bitmode really shouldn't be on the decoder, it's more of a output thing
     bitmode: u8,
     raw_bytes: Vec<u8>,
     instructions: Vec<Instruction>,
@@ -69,6 +109,7 @@ impl<I: Iterator<Item = io::Result<u8>>> Decoder<I> {
     pub fn decode(&mut self) -> DecodeResult<()> {
         loop {
             let offset = self.offset();
+            // NOTE: still getting use to this let else
             let Some(opcode) = self.decode_opcode_byte()? else {
                 break;
             };
@@ -96,6 +137,7 @@ impl<I: Iterator<Item = io::Result<u8>>> Decoder<I> {
     }
 }
 
+// reading byte helpers
 impl<I: Iterator<Item = io::Result<u8>>> Decoder<I> {
     fn read_byte(&mut self) -> DecodeResult<Option<u8>> {
         let byte = self.bytes.next().transpose()?;
@@ -125,12 +167,18 @@ impl<I: Iterator<Item = io::Result<u8>>> Decoder<I> {
             Width::Word => self.read_required_u16(),
         }
     }
+
+    fn read_modrm(&mut self) -> DecodeResult<ModRm> {
+        Ok(ModRm::decode(self.read_required_byte()?))
+    }
 }
 
+// decoding
+// TODO: still not sure how I feel about the iterator having to be a io::Result<u8> vs just u8
 impl<I: Iterator<Item = io::Result<u8>>> Decoder<I> {
     fn decode_register_operand(width: Width, reg: u8) -> Operand {
         Operand::Register(REGISTER_TABLE[width.table_index()][reg as usize])
-    } 
+    }
 
     fn decode_opcode_byte(&mut self) -> DecodeResult<Option<OpCodeByte>> {
         let offset = self.offset();
@@ -149,43 +197,69 @@ impl<I: Iterator<Item = io::Result<u8>>> Decoder<I> {
                 width: Width::from_w_bit((byte & 0b1000) != 0),
                 reg: byte & 0b111,
             })),
+            byte if byte >> 1 == 0b1100011 => Ok(Some(OpCodeByte::MovImmToRegMem {
+                width: Width::from_w_bit((byte & 1) != 0),
+            })),
+            byte if byte >> 2 == 0b101000 => Ok(Some(OpCodeByte::MovMemToFromAcc {
+                mem_is_dest: (byte & 0b10) != 0,
+                width: Width::from_w_bit((byte & 1) != 0),
+            })),
             _ => Err(DecodeError::UnsupportedOpcode { byte, offset }),
         }
     }
 
     fn dispatch_opcode_byte(&mut self, opcode_byte: OpCodeByte) -> DecodeResult<Operation> {
         match opcode_byte {
-            OpCodeByte::MovRegMemToFromReg { reg_is_dest, width} => {
+            OpCodeByte::MovRegMemToFromReg { reg_is_dest, width } => {
                 self.decode_mov_reg_mem_to_from_reg(reg_is_dest, width)
             }
+            OpCodeByte::MovImmToRegMem { width } => self.decode_move_imm_to_reg_mem(width),
             OpCodeByte::MovImmToReg { width, reg } => self.decode_mov_imm_to_reg(width, reg),
+            OpCodeByte::MovMemToFromAcc { mem_is_dest, width } => {
+                self.decode_mov_mem_to_from_acc(mem_is_dest, width)
+            }
         }
     }
 
-    fn decode_imm_operand(&mut self, width: Width) -> DecodeResult<Operand> {
-        Ok(Operand::Immediate(self.read_immediate(width)?)) 
+    fn decode_imm_operand(
+        &mut self,
+        width: Width,
+        display_width: bool,
+        display_brackets: bool,
+    ) -> DecodeResult<Operand> {
+        Ok(Operand::Immediate {
+            value: self.read_immediate(width)?,
+            width,
+            display_width,
+            display_brackets,
+        })
     }
+    fn decode_rm_operand(
+        &mut self,
+        addressing_mode: AddressingMode,
+        rm: u8,
+        width: Width,
+    ) -> DecodeResult<Operand> {
+        let displacement = match addressing_mode {
+            AddressingMode::Register => {
+                return Ok(Self::decode_register_operand(width, rm));
+            }
 
-    fn decode_rm_operand(&mut self, mod_value: u8, rm: u8, width: Width) -> DecodeResult<Operand> {
-        if mod_value == 0b11 {
-            return Ok(Self::decode_register_operand(width, rm)); 
-        }
+            AddressingMode::MemZeroDis if rm == 0b110 => {
+                return Ok(Operand::Memory {
+                    address: EffectiveAddress::Direct(self.read_required_u16()?),
+                    width,
+                });
+            }
 
-        if mod_value == 0b00 && rm == 0b110 {
-            return Ok(Operand::Memory {
-                address: EffectiveAddress::Direct(self.read_required_u16()?),
-                width,
-            });
-        }
+            AddressingMode::MemZeroDis => 0,
+
+            AddressingMode::Mem8BitDis => self.read_required_byte()? as i8 as i16,
+
+            AddressingMode::Mem16bitDis => self.read_required_u16()? as i16,
+        };
 
         let (base, index) = EFFECTIVE_ADDRESS_FORM_TABLE[rm as usize];
-
-        let displacement = match mod_value {
-            0b00 => 0,
-            0b01 => self.read_required_byte()? as i8 as i16,
-            0b10 => self.read_required_u16()? as i16,
-            _ => unreachable!(),
-        };
 
         Ok(Operand::Memory {
             address: EffectiveAddress::Registers {
@@ -197,15 +271,15 @@ impl<I: Iterator<Item = io::Result<u8>>> Decoder<I> {
         })
     }
 
-    fn decode_mov_reg_mem_to_from_reg(&mut self, reg_is_dest: bool, width: Width) -> DecodeResult<Operation> {
-        let byte = self.read_required_byte()?;
+    fn decode_mov_reg_mem_to_from_reg(
+        &mut self,
+        reg_is_dest: bool,
+        width: Width,
+    ) -> DecodeResult<Operation> {
+        let modrm = self.read_modrm()?;
 
-        let mod_value = byte >> 6;
-        let reg = (byte >> 3) & 0b111;
-        let rm = byte & 0b111;
-
-        let reg_op = Self::decode_register_operand(width, reg);
-        let rm_op = self.decode_rm_operand(mod_value, rm, width)?;
+        let reg_op = Self::decode_register_operand(width, modrm.reg);
+        let rm_op = self.decode_rm_operand(modrm.addressing_mode, modrm.rm, width)?;
 
         let (dest, src) = if reg_is_dest {
             (reg_op, rm_op)
@@ -216,14 +290,38 @@ impl<I: Iterator<Item = io::Result<u8>>> Decoder<I> {
         Ok(Operation::Mov { dest, src })
     }
 
+    fn decode_mov_mem_to_from_acc(
+        &mut self,
+        mem_is_dest: bool,
+        width: Width,
+    ) -> DecodeResult<Operation> {
+        let acc = Operand::new_reg_acc();
+        let mem = self.decode_imm_operand(width, false, true)?;
+
+        let (dest, src) = if mem_is_dest { (mem, acc) } else { (acc, mem) };
+
+        Ok(Operation::Mov { dest, src })
+    }
+
+    fn decode_move_imm_to_reg_mem(&mut self, width: Width) -> DecodeResult<Operation> {
+        let modrm = self.read_modrm()?;
+        let rm_op = self.decode_rm_operand(modrm.addressing_mode, modrm.rm, width)?;
+        let imm = self.decode_imm_operand(width, true, false)?;
+        Ok(Operation::Mov {
+            dest: rm_op,
+            src: imm,
+        })
+    }
+
     fn decode_mov_imm_to_reg(&mut self, width: Width, reg: u8) -> DecodeResult<Operation> {
         let dest = Self::decode_register_operand(width, reg);
-        let src = self.decode_imm_operand(width)?;
+        let src = self.decode_imm_operand(width, false, false)?;
 
         Ok(Operation::Mov { dest, src })
     }
 }
 
+// formatting
 impl<I: Iterator<Item = io::Result<u8>>> Decoder<I> {
     pub fn write_listing(&self, out: &mut impl io::Write) -> io::Result<()> {
         for instruction in &self.instructions {

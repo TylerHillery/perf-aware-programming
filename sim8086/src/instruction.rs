@@ -24,6 +24,15 @@ impl Width {
     }
 }
 
+impl fmt::Display for Width {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Width::Byte => write!(f, "byte"),
+            Width::Word => write!(f, "word")
+        }
+    }
+} 
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EffectiveAddress {
     Direct(u16),
@@ -67,18 +76,41 @@ impl fmt::Display for EffectiveAddress {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Operand {
     Register(Register),
-    Immediate(u16),
+    Immediate{value: u16, width: Width, display_width: bool, display_brackets: bool},
     Memory {
         address: EffectiveAddress,
         width: Width,
     },
 }
 
+impl Operand {
+    pub(crate) fn new_reg_acc() -> Operand {
+        Self::Register(Register::new_acc()) 
+    }
+}
+
 impl fmt::Display for Operand {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Register(reg) => write!(f, "{reg}"),
-            Self::Immediate(imm) => write!(f, "{imm}"),
+            Self::Immediate{value, width, display_width, display_brackets} => {
+                if *display_brackets {
+                    write!(f, "[")?;
+                }
+
+                if *display_width {
+                    write!(f, "{width} ")?;
+                }                 
+                
+                write!(f, "{value}")?;
+
+                if *display_brackets {
+                    write!(f, "]")?;
+                }
+
+                Ok(())
+            },
+
             Self::Memory { address, .. } => write!(f, "{address}"),
         }
     }
