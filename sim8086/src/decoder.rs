@@ -245,10 +245,15 @@ impl<I: Iterator<Item = io::Result<u8>>> Decoder<I> {
 // decoding
 // TODO: still not sure how I feel about the iterator having to be a io::Result<u8> vs just u8
 impl<I: Iterator<Item = io::Result<u8>>> Decoder<I> {
+    // TODO: dont lvoe how some decode functiosn dont move iteartos and others do
+    // for stuff that doesn consume any of the iterator we should ahve a different naem
+    // maybe from?
+    // move to register.rs
     fn decode_register_operand(width: Width, reg: u8) -> Operand {
         Operand::Register(REGISTER_TABLE[width.table_index()][reg as usize])
     }
 
+    // SAME THINGS AS REGISER OPERAND
     fn decode_mnemonic_byte(&self, byte: u8) -> DecodeResult<Mnemonic> {
         MNEMONIC_TABLE[byte as usize].ok_or(DecodeError::UnsupportedMnemonic {
             byte,
@@ -299,10 +304,12 @@ impl<I: Iterator<Item = io::Result<u8>>> Decoder<I> {
                     width: Width::from_w_bit((byte & 1) != 0),
                 }))
             }
+            // TODO: Refactor same as the register table lookup
             byte if byte >> 4 == 0b0111 => Ok(Some(OpCodeByte::ConditionalJump {
                 mnemonic: CONDITIONAL_JUMP_TABLE[(byte & 0b1111) as usize],
             })),
 
+            // TODO: Refactor same as the register table lookup
             byte if byte >> 2 == 0b111000 => Ok(Some(OpCodeByte::ConditionalJump {
                 mnemonic: LOOP_JUMP_TABLE[(byte & 0b11) as usize],
             })),
