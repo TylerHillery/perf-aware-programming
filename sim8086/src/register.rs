@@ -43,9 +43,3 @@ impl fmt::Display for Register {
         f.write_str(name)
     }
 }
-
-impl Register {
-    pub (crate) fn new_acc() -> Self {
-        Self::Ax
-    }
-}

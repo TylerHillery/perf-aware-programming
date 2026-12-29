@@ -61,12 +61,34 @@ const MNEMONIC_TABLE: [Option<Mnemonic>; 8] = [
     Some(Mnemonic::Cmp),
 ];
 
+const CONDITIONAL_JUMP_TABLE: [Mnemonic; 16] = [
+    Mnemonic::Jo,  // 0x70
+    Mnemonic::Jno, // 0x71
+    Mnemonic::Jb,  // 0x72
+    Mnemonic::Jnb, // 0x73
+    Mnemonic::Je,  // 0x74
+    Mnemonic::Jne, // 0x75
+    Mnemonic::Jbe, // 0x76
+    Mnemonic::Ja,  // 0x77
+    Mnemonic::Js,  // 0x78
+    Mnemonic::Jns, // 0x79
+    Mnemonic::Jp,  // 0x7A
+    Mnemonic::Jnp, // 0x7B
+    Mnemonic::Jl,  // 0x7C
+    Mnemonic::Jnl, // 0x7D
+    Mnemonic::Jle, // 0x7E
+    Mnemonic::Jg,  // 0x7F
+];
+
+const LOOP_JUMP_TABLE: [Mnemonic; 4] = [
+    Mnemonic::Loopnz, // 0xE0
+    Mnemonic::Loopz,  // 0xE1
+    Mnemonic::Loop,   // 0xE2
+    Mnemonic::Jcxz,   // 0xE3
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OpCodeByte {
-    MovRegMemToFromReg {
-        reg_is_dest: bool,
-        width: Width,
-    },
     MovImmToRegMem {
         width: Width,
     },
@@ -78,18 +100,21 @@ enum OpCodeByte {
         mem_is_dest: bool,
         width: Width,
     },
-    GenericRegMemWithRegToEither {
+    RegMemWithReg {
         mnemonic: Mnemonic,
         reg_is_dest: bool,
         width: Width,
     },
-    GenericImmToRegMem {
+    ImmToRegMem {
         sign_extend: bool,
         width: Width,
     },
-    GenericImmToAcc {
+    ImmToAcc {
         mnemonic: Mnemonic,
         width: Width,
+    },
+    ConditionalJump {
+        mnemonic: Mnemonic,
     },
 }
 
@@ -239,8 +264,10 @@ impl<I: Iterator<Item = io::Result<u8>>> Decoder<I> {
             return Ok(None);
         };
 
+        // TODO: for each arm add ascii art showing the format
         match byte {
-            byte if byte >> 2 == 0b100010 => Ok(Some(OpCodeByte::MovRegMemToFromReg {
+            byte if byte >> 2 == 0b100010 => Ok(Some(OpCodeByte::RegMemWithReg {
+                mnemonic: Mnemonic::Mov,
                 reg_is_dest: (byte & 0b10) != 0,
                 width: Width::from_w_bit((byte & 1) != 0),
             })),
@@ -256,67 +283,63 @@ impl<I: Iterator<Item = io::Result<u8>>> Decoder<I> {
                 width: Width::from_w_bit((byte & 1) != 0),
             })),
             byte if byte >> 6 == 0b00 && (byte >> 2 & 1) == 0 => {
-                Ok(Some(OpCodeByte::GenericRegMemWithRegToEither {
+                Ok(Some(OpCodeByte::RegMemWithReg {
                     mnemonic: self.decode_mnemonic_byte((byte >> 3) & 0b111)?,
                     reg_is_dest: (byte & 0b10) != 0,
                     width: Width::from_w_bit((byte & 1) != 0),
                 }))
             }
-            byte if byte >> 2 == 0b100000 => Ok(Some(OpCodeByte::GenericImmToRegMem {
+            byte if byte >> 2 == 0b100000 => Ok(Some(OpCodeByte::ImmToRegMem {
                 sign_extend: (byte & 0b10) != 0,
                 width: Width::from_w_bit(byte & 1 != 0),
             })),
-            byte if byte >> 6 == 0b00 && (byte >> 2 & 1) == 1 => {
-                Ok(Some(OpCodeByte::GenericImmToAcc {
+            byte if byte >> 6 == 0b00 && (byte >> 1 & 0b11) == 0b10 => {
+                Ok(Some(OpCodeByte::ImmToAcc {
                     mnemonic: self.decode_mnemonic_byte((byte >> 3) & 0b111)?,
                     width: Width::from_w_bit((byte & 1) != 0),
                 }))
             }
+            byte if byte >> 4 == 0b0111 => Ok(Some(OpCodeByte::ConditionalJump {
+                mnemonic: CONDITIONAL_JUMP_TABLE[(byte & 0b1111) as usize],
+            })),
+
+            byte if byte >> 2 == 0b111000 => Ok(Some(OpCodeByte::ConditionalJump {
+                mnemonic: LOOP_JUMP_TABLE[(byte & 0b11) as usize],
+            })),
             _ => Err(DecodeError::UnsupportedOpcode { byte, offset }),
         }
     }
 
     fn dispatch_opcode_byte(&mut self, opcode_byte: OpCodeByte) -> DecodeResult<Operation> {
         match opcode_byte {
-            OpCodeByte::MovRegMemToFromReg { reg_is_dest, width } => {
-                self.decode_generic_reg_mem_with_reg_to_either(Mnemonic::Mov, reg_is_dest, width)
+            OpCodeByte::RegMemWithReg { mnemonic, reg_is_dest, width } => {
+                self.decode_reg_mem_with_reg(mnemonic, reg_is_dest, width)
             }
             OpCodeByte::MovImmToRegMem { width } => {
-                self.decode_generic_imm_to_reg_mem(false, width, Some(Mnemonic::Mov))
+                self.decode_imm_to_reg_mem(false, width, Some(Mnemonic::Mov))
             }
             OpCodeByte::MovImmToReg { width, reg } => self.decode_mov_imm_to_reg(width, reg),
             OpCodeByte::MovMemToFromAcc { mem_is_dest, width } => {
                 self.decode_mov_mem_to_from_acc(mem_is_dest, width)
             }
-            OpCodeByte::GenericRegMemWithRegToEither {
-                mnemonic,
-                reg_is_dest,
-                width,
-            } => self.decode_generic_reg_mem_with_reg_to_either(mnemonic, reg_is_dest, width),
-            OpCodeByte::GenericImmToRegMem { sign_extend, width } => {
-                self.decode_generic_imm_to_reg_mem(sign_extend, width, None)
+            OpCodeByte::ImmToRegMem { sign_extend, width } => {
+                self.decode_imm_to_reg_mem(sign_extend, width, None)
             }
-            OpCodeByte::GenericImmToAcc { mnemonic, width } => {
-                self.decode_generic_imm_to_acc(mnemonic, width)
+            OpCodeByte::ImmToAcc { mnemonic, width } => {
+                self.decode_imm_to_acc(mnemonic, width)
             }
+            OpCodeByte::ConditionalJump { mnemonic } => self.decode_conditional_jump(mnemonic),
         }
     }
 
-    fn decode_imm_operand(
-        &mut self,
-        width: Width,
-        sign_extend: bool,
-    ) -> DecodeResult<Operand> {
+    fn decode_imm_operand(&mut self, width: Width, sign_extend: bool) -> DecodeResult<Operand> {
         let value = if sign_extend && width == Width::Word {
             self.read_required_byte()? as i8 as i16 as u16
         } else {
             self.read_immediate(width)?
         };
 
-        Ok(Operand::Immediate {
-            value,
-            width,
-        })
+        Ok(Operand::Immediate { value, width })
     }
     fn decode_rm_operand(
         &mut self,
@@ -360,7 +383,7 @@ impl<I: Iterator<Item = io::Result<u8>>> Decoder<I> {
         mem_is_dest: bool,
         width: Width,
     ) -> DecodeResult<Operation> {
-        let acc = Operand::new_reg_acc();
+        let acc = Self::decode_register_operand(width, 0);
         let mem = Operand::Memory {
             address: EffectiveAddress::Direct(self.read_required_u16()?),
             width,
@@ -386,7 +409,7 @@ impl<I: Iterator<Item = io::Result<u8>>> Decoder<I> {
         })
     }
 
-    fn decode_generic_reg_mem_with_reg_to_either(
+    fn decode_reg_mem_with_reg(
         &mut self,
         mnemonic: Mnemonic,
         reg_is_dest: bool,
@@ -405,19 +428,19 @@ impl<I: Iterator<Item = io::Result<u8>>> Decoder<I> {
         })
     }
 
-    fn decode_generic_imm_to_reg_mem(
+    fn decode_imm_to_reg_mem(
         &mut self,
         sign_extend: bool,
         width: Width,
         mnemonic: Option<Mnemonic>,
     ) -> DecodeResult<Operation> {
         let modrm = self.read_modrm()?;
-        let rm_op = self.decode_rm_operand(modrm.addressing_mode, modrm.rm, width)?;
-        let imm = self.decode_imm_operand(width, sign_extend)?;
         let mnemonic = match mnemonic {
             Some(mnemonic) => mnemonic,
             None => self.decode_mnemonic_byte(modrm.reg)?,
         };
+        let rm_op = self.decode_rm_operand(modrm.addressing_mode, modrm.rm, width)?;
+        let imm = self.decode_imm_operand(width, sign_extend)?;
         Ok(Operation::Binary {
             mnemonic,
             dest: rm_op,
@@ -425,17 +448,26 @@ impl<I: Iterator<Item = io::Result<u8>>> Decoder<I> {
         })
     }
 
-    fn decode_generic_imm_to_acc(
+    fn decode_imm_to_acc(
         &mut self,
         mnemonic: Mnemonic,
         width: Width,
     ) -> DecodeResult<Operation> {
-        let acc = Operand::new_reg_acc();
+        let acc = Self::decode_register_operand(width, 0); 
         let imm = self.decode_imm_operand(width, false)?;
         Ok(Operation::Binary {
             mnemonic,
             dest: acc,
             src: imm,
+        })
+    }
+
+    fn decode_conditional_jump(&mut self, mnemonic: Mnemonic) -> DecodeResult<Operation> {
+        let displacement = self.read_required_byte()? as i8;
+
+        Ok(Operation::Jump {
+            mnemonic,
+            displacement,
         })
     }
 }
