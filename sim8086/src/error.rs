@@ -60,6 +60,7 @@ pub enum ExecutionError {
     UnsupportedRegister(Register),
     UnsupportedOperand,
     UnsupportedOperation,
+    InvalidInstructionPointer(u16),
 }
 
 pub type ExecutionResult<T> = Result<T, ExecutionError>;
@@ -77,6 +78,9 @@ impl std::fmt::Display for ExecutionError {
             }
             Self::UnsupportedOperation => {
                 write!(f, "Unsupported operation")
+            }
+            Self::InvalidInstructionPointer(ip) => {
+                write!(f, "Invalid instruction pointer: {ip:#06x}")
             }
         }
     }

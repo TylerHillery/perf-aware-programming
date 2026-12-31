@@ -18,12 +18,10 @@ fn main() -> ExitCode {
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
 
-    let first = args.next()
-        .ok_or("Usage: sim8086 [--exec] <filename>")?;
+    let first = args.next().ok_or("Usage: sim8086 [--exec] <filename>")?;
 
     let (execute, filename) = if first == "--exec" {
-        let filename = args.next()
-            .ok_or("Usage: sim8086 --exec <filename>")?;
+        let filename = args.next().ok_or("Usage: sim8086 --exec <filename>")?;
 
         (true, filename)
     } else {
@@ -44,9 +42,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if execute {
         let mut cpu = Cpu::new();
 
-        for instruction in decoder.instructions() {
-            cpu.execute(instruction)?;
-            println!("{instruction}");
+        while let Some(instruction) = cpu.step(decoder.instructions())? {
+            println!(
+                "{instruction} ; ip:{:#x}->{:#x}",
+                instruction.offset,
+                cpu.ip(),
+            );
         }
 
         println!();

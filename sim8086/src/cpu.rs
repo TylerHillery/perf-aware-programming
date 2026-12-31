@@ -9,7 +9,9 @@ use crate::{
 #[derive(Debug, Default)]
 pub struct Cpu {
     registers: [u16; 8],
+    // TODO: really should be another register
     flags: Flags,
+    ip: u16,
 }
 
 impl Cpu {
@@ -27,6 +29,35 @@ impl Cpu {
 
     pub fn flags(&self) -> Flags {
         self.flags
+    }
+
+    pub fn ip(&self) -> u16 {
+        self.ip
+    }
+
+    pub fn step<'a>(
+        &mut self,
+        instructions: &'a [Instruction],
+    ) -> ExecutionResult<Option<&'a Instruction>> {
+        let program_end = instructions
+            .last()
+            .map_or(0, |inst| inst.offset + inst.length);
+
+        let offset = self.ip as usize;
+
+        if offset >= program_end {
+            return Ok(None);
+        }
+
+        let index = instructions
+            .binary_search_by_key(&offset, |inst| inst.offset)
+            .map_err(|_| ExecutionError::InvalidInstructionPointer(self.ip))?;
+
+        let instruction = &instructions[index];
+
+        self.execute(instruction)?;
+
+        Ok(Some(instruction))
     }
 
     fn write_register(&mut self, reg: Register, value: u16) -> ExecutionResult<()> {
@@ -65,6 +96,8 @@ impl Cpu {
 
 impl Cpu {
     pub fn execute(&mut self, instruction: &Instruction) -> ExecutionResult<()> {
+        self.ip = self.ip.wrapping_add(instruction.length as u16);
+
         match &instruction.operation {
             Operation::Binary {
                 mnemonic,
@@ -83,7 +116,11 @@ impl Cpu {
                 _ => Err(ExecutionError::UnsupportedOperation),
             },
 
-            _ => Err(ExecutionError::UnsupportedOperation),
+            Operation::Jump {
+                mnemonic,
+                displacement,
+            } => self.execute_jump(*mnemonic, *displacement),
+
         }
     }
 
@@ -110,6 +147,21 @@ impl Cpu {
 
         Ok(())
     }
+
+    fn execute_jump(&mut self, mnemonic: Mnemonic, displacement: i8) -> ExecutionResult<()> {
+        let should_jump = match mnemonic {
+            Mnemonic::Je => self.flags.zero,
+            Mnemonic::Jne => !self.flags.zero,
+
+            _ => return Err(ExecutionError::UnsupportedOperation),
+        };
+
+        if should_jump {
+            self.ip = self.ip.wrapping_add_signed(displacement as i16);
+        }
+
+        Ok(())
+    }
 }
 
 impl std::fmt::Display for Cpu {
@@ -131,7 +183,9 @@ impl std::fmt::Display for Cpu {
             writeln!(f, "    {reg}: {value:#06x} ({value})")?;
         }
 
+        writeln!(f, "    ip: {:#06x} ({})", self.ip, self.ip)?;
         writeln!(f, "   flags: {}", self.flags)?;
+
         Ok(())
     }
 }

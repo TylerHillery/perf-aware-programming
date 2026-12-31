@@ -1,4 +1,4 @@
-use sim8086::{Cpu, Decoder, Register, Flags};
+use sim8086::{Cpu, Decoder, Flags, Register};
 use std::{
     fs::{self, File},
     io::{BufReader, Read},
@@ -81,9 +81,7 @@ fn execution(fixture: &Path) -> datatest_stable::Result<()> {
 
     let mut cpu = Cpu::new();
 
-    for instruction in decoder.instructions() {
-        cpu.execute(instruction)?;
-    }
+    while cpu.step(decoder.instructions())?.is_some() {}
 
     let expected = match fixture.file_name().and_then(|name| name.to_str()) {
         Some("listing_0043_immediate_movs.asm") => [1, 2, 3, 4, 5, 6, 7, 8],
@@ -91,6 +89,10 @@ fn execution(fixture: &Path) -> datatest_stable::Result<()> {
         Some("listing_0044_register_movs.asm") => [4, 3, 2, 1, 1, 2, 3, 4],
 
         Some("listing_0046_add_sub_cmp.asm") => [0, 57602, 3841, 0, 998, 0, 0, 0],
+
+        Some("listing_0048_ip_register.asm") => [0, 2000, 64736, 0, 0, 0, 0, 0],
+
+        Some("listing_0049_conditional_jumps.asm") => [0, 1030, 0, 0, 0, 0, 0, 0],
 
         _ => panic!("Missing expected register values"),
     };
@@ -120,9 +122,25 @@ fn execution(fixture: &Path) -> datatest_stable::Result<()> {
             sign: false,
         },
 
+        Some("listing_0048_ip_register.asm") => Flags {
+            zero: false,
+            sign: true,
+        },
+
+        Some("listing_0049_conditional_jumps.asm") => Flags {
+            zero: true,
+            sign: false,
+        },
+
         _ => Flags::default(),
     };
 
+    assert_eq!(
+        cpu.ip() as usize,
+        decoder.offset(),
+        "Instruction pointer mismatch for {}",
+        fixture.display(),
+    );
     assert_eq!(cpu.flags(), expected_flags);
 
     Ok(())
@@ -137,6 +155,6 @@ datatest_stable::harness! {
     {
         test = execution,
         root = "fixtures",
-        pattern = r"listing_004[346]_.*\.asm$",
+        pattern = r"listing_004[34689]_.*\.asm$",
     }
 }
