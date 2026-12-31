@@ -4,6 +4,7 @@ mod instruction;
 mod register;
 mod mnemonic;
 mod cpu;
+mod flags;
 
 pub use decoder::Decoder;
 pub use error::{DecodeError, DecodeResult};
@@ -16,4 +17,4 @@ pub use instruction::{
 };
 pub use register::Register;
 pub use cpu::Cpu;
-
+pub use flags::Flags;

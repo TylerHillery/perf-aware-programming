@@ -1,4 +1,4 @@
-use sim8086::{Cpu, Register, Decoder};
+use sim8086::{Cpu, Decoder, Register, Flags};
 use std::{
     fs::{self, File},
     io::{BufReader, Read},
@@ -68,7 +68,6 @@ fn roundtrip(fixture: &Path) -> datatest_stable::Result<()> {
     Ok(())
 }
 
-
 fn execution(fixture: &Path) -> datatest_stable::Result<()> {
     let temp = tempfile::tempdir()?;
     let binary = temp.path().join("program.bin");
@@ -87,13 +86,11 @@ fn execution(fixture: &Path) -> datatest_stable::Result<()> {
     }
 
     let expected = match fixture.file_name().and_then(|name| name.to_str()) {
-        Some("listing_0043_immediate_movs.asm") => {
-            [1, 2, 3, 4, 5, 6, 7, 8]
-        }
+        Some("listing_0043_immediate_movs.asm") => [1, 2, 3, 4, 5, 6, 7, 8],
 
-        Some("listing_0044_register_movs.asm") => {
-            [4, 3, 2, 1, 1, 2, 3, 4]
-        }
+        Some("listing_0044_register_movs.asm") => [4, 3, 2, 1, 1, 2, 3, 4],
+
+        Some("listing_0046_add_sub_cmp.asm") => [0, 57602, 3841, 0, 998, 0, 0, 0],
 
         _ => panic!("Missing expected register values"),
     };
@@ -117,6 +114,16 @@ fn execution(fixture: &Path) -> datatest_stable::Result<()> {
             fixture.display(),
         );
     }
+    let expected_flags = match fixture.file_name().and_then(|name| name.to_str()) {
+        Some("listing_0046_add_sub_cmp.asm") => Flags {
+            zero: true,
+            sign: false,
+        },
+
+        _ => Flags::default(),
+    };
+
+    assert_eq!(cpu.flags(), expected_flags);
 
     Ok(())
 }
@@ -130,6 +137,6 @@ datatest_stable::harness! {
     {
         test = execution,
         root = "fixtures",
-        pattern = r"listing_004[34]_.*\.asm$",
+        pattern = r"listing_004[346]_.*\.asm$",
     }
 }
