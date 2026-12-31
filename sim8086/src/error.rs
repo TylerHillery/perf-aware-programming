@@ -55,6 +55,7 @@ impl Error for DecodeError {
 }
 
 #[derive(Debug)]
+#[allow(clippy::enum_variant_names)]
 pub enum ExecutionError {
     UnsupportedRegister(Register),
     UnsupportedOperand,
