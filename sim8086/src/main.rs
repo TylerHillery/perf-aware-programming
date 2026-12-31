@@ -1,4 +1,4 @@
-use sim8086::Decoder;
+use sim8086::{Cpu, Decoder};
 use std::{
     fs::File,
     io::{BufReader, Read},
@@ -16,9 +16,19 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let filename = std::env::args()
-        .nth(1)
-        .ok_or("Usage: sim8086 <filename>")?;
+    let mut args = std::env::args().skip(1);
+
+    let first = args.next()
+        .ok_or("Usage: sim8086 [--exec] <filename>")?;
+
+    let (execute, filename) = if first == "--exec" {
+        let filename = args.next()
+            .ok_or("Usage: sim8086 --exec <filename>")?;
+
+        (true, filename)
+    } else {
+        (false, first)
+    };
 
     let file = File::open(filename)?;
     let reader = BufReader::new(file);
@@ -31,7 +41,19 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         return Err(error.into());
     }
 
-    print!("{decoder}");
+    if execute {
+        let mut cpu = Cpu::new();
+
+        for instruction in decoder.instructions() {
+            cpu.execute(instruction)?;
+            println!("{instruction}");
+        }
+
+        println!();
+        print!("{cpu}");
+    } else {
+        print!("{decoder}");
+    }
 
     Ok(())
 }

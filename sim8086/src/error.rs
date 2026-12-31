@@ -1,4 +1,5 @@
 use std::{error::Error, fmt, io};
+use crate::register::Register;
 
 #[derive(Debug)]
 pub enum DecodeError {
@@ -52,3 +53,32 @@ impl Error for DecodeError {
         }
     }
 }
+
+#[derive(Debug)]
+pub enum ExecutionError {
+    UnsupportedRegister(Register),
+    UnsupportedOperand,
+    UnsupportedOperation,
+}
+
+pub type ExecutionResult<T> = Result<T, ExecutionError>;
+
+impl std::fmt::Display for ExecutionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>)
+        -> std::fmt::Result
+    {
+        match self {
+            Self::UnsupportedRegister(reg) => {
+                write!(f, "Unsupported register: {reg}")
+            }
+            Self::UnsupportedOperand => {
+                write!(f, "Unsupported operand")
+            }
+            Self::UnsupportedOperation => {
+                write!(f, "Unsupported operation")
+            }
+        }
+    }
+}
+
+impl std::error::Error for ExecutionError {}

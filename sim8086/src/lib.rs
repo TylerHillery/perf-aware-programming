@@ -3,6 +3,7 @@ mod error;
 mod instruction;
 mod register;
 mod mnemonic;
+mod cpu;
 
 pub use decoder::Decoder;
 pub use error::{DecodeError, DecodeResult};
@@ -14,4 +15,5 @@ pub use instruction::{
     Width,
 };
 pub use register::Register;
+pub use cpu::Cpu;
 

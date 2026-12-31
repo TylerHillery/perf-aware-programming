@@ -43,3 +43,19 @@ impl fmt::Display for Register {
         f.write_str(name)
     }
 }
+
+impl Register {
+    pub(crate) fn word_index(self) -> Option<usize> {
+        match self {
+            Self::Ax => Some(0),
+            Self::Cx => Some(1),
+            Self::Dx => Some(2),
+            Self::Bx => Some(3),
+            Self::Sp => Some(4),
+            Self::Bp => Some(5),
+            Self::Si => Some(6),
+            Self::Di => Some(7),
+            _ => None,
+        }
+    }
+}

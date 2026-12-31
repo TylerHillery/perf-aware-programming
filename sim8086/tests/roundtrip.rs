@@ -1,4 +1,4 @@
-use sim8086::Decoder;
+use sim8086::{Cpu, Register, Decoder};
 use std::{
     fs::{self, File},
     io::{BufReader, Read},
@@ -68,10 +68,68 @@ fn roundtrip(fixture: &Path) -> datatest_stable::Result<()> {
     Ok(())
 }
 
+
+fn execution(fixture: &Path) -> datatest_stable::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let binary = temp.path().join("program.bin");
+
+    assemble(fixture, &binary)?;
+
+    let reader = BufReader::new(File::open(&binary)?);
+    let mut decoder = Decoder::new(reader.bytes(), 16);
+
+    decoder.decode()?;
+
+    let mut cpu = Cpu::new();
+
+    for instruction in decoder.instructions() {
+        cpu.execute(instruction)?;
+    }
+
+    let expected = match fixture.file_name().and_then(|name| name.to_str()) {
+        Some("listing_0043_immediate_movs.asm") => {
+            [1, 2, 3, 4, 5, 6, 7, 8]
+        }
+
+        Some("listing_0044_register_movs.asm") => {
+            [4, 3, 2, 1, 1, 2, 3, 4]
+        }
+
+        _ => panic!("Missing expected register values"),
+    };
+
+    let registers = [
+        Register::Ax,
+        Register::Bx,
+        Register::Cx,
+        Register::Dx,
+        Register::Sp,
+        Register::Bp,
+        Register::Si,
+        Register::Di,
+    ];
+
+    for (reg, expected) in registers.into_iter().zip(expected) {
+        assert_eq!(
+            cpu.read_register(reg)?,
+            expected,
+            "Register {reg} mismatch for {}\n\n{cpu}",
+            fixture.display(),
+        );
+    }
+
+    Ok(())
+}
+
 datatest_stable::harness! {
     {
         test = roundtrip,
         root = "fixtures",
         pattern = r"\.asm$",
+    },
+    {
+        test = execution,
+        root = "fixtures",
+        pattern = r"listing_004[34]_.*\.asm$",
     }
 }
