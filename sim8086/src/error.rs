@@ -1,12 +1,12 @@
-use std::{error::Error, fmt, io};
 use crate::register::Register;
+use std::{error::Error, fmt, io};
 
 #[derive(Debug)]
 pub enum DecodeError {
     Io(io::Error),
     UnexpectedEof { offset: usize },
     UnsupportedOpcode { byte: u8, offset: usize },
-    UnsupportedMnemonic { byte: u8, offset: usize},
+    UnsupportedMnemonic { byte: u8, offset: usize },
 }
 
 pub type DecodeResult<T> = Result<T, DecodeError>;
@@ -24,7 +24,7 @@ impl fmt::Display for DecodeError {
 
             Self::UnexpectedEof { offset } => {
                 write!(f, "Unexpected EOF at offset {offset:#06x}")
-            },
+            }
 
             Self::UnsupportedOpcode { byte, offset } => {
                 write!(
@@ -61,14 +61,19 @@ pub enum ExecutionError {
     UnsupportedOperand,
     UnsupportedOperation,
     InvalidInstructionPointer(u16),
+    Decode(DecodeError),
+}
+
+impl From<DecodeError> for ExecutionError {
+    fn from(error: DecodeError) -> Self {
+        Self::Decode(error)
+    }
 }
 
 pub type ExecutionResult<T> = Result<T, ExecutionError>;
 
 impl std::fmt::Display for ExecutionError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>)
-        -> std::fmt::Result
-    {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::UnsupportedRegister(reg) => {
                 write!(f, "Unsupported register: {reg}")
@@ -82,8 +87,16 @@ impl std::fmt::Display for ExecutionError {
             Self::InvalidInstructionPointer(ip) => {
                 write!(f, "Invalid instruction pointer: {ip:#06x}")
             }
+            Self::Decode(error) => write!(f, "{error}"),
         }
     }
 }
 
-impl std::error::Error for ExecutionError {}
+impl std::error::Error for ExecutionError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Decode(error) => Some(error),
+            _ => None,
+        }
+    }
+}

@@ -4,6 +4,7 @@ use crate::{
     instruction::{Instruction, Operand, Operation, Width},
     mnemonic::Mnemonic,
     register::Register,
+    decoder::Decoder,
 };
 
 #[derive(Debug, Default)]
@@ -35,27 +36,18 @@ impl Cpu {
         self.ip
     }
 
-    pub fn step<'a>(
-        &mut self,
-        instructions: &'a [Instruction],
-    ) -> ExecutionResult<Option<&'a Instruction>> {
-        let program_end = instructions
-            .last()
-            .map_or(0, |inst| inst.offset + inst.length);
-
+    pub fn step(&mut self, program: &[u8]) -> ExecutionResult<Option<Instruction>> {
         let offset = self.ip as usize;
 
-        if offset >= program_end {
+        if offset >= program.len() {
             return Ok(None);
         }
 
-        let index = instructions
-            .binary_search_by_key(&offset, |inst| inst.offset)
-            .map_err(|_| ExecutionError::InvalidInstructionPointer(self.ip))?;
+        let Some(instruction) = Decoder::decode_at(program, offset)? else {
+            return Ok(None);
+        };
 
-        let instruction = &instructions[index];
-
-        self.execute(instruction)?;
+        self.execute(&instruction)?;
 
         Ok(Some(instruction))
     }
@@ -120,7 +112,6 @@ impl Cpu {
                 mnemonic,
                 displacement,
             } => self.execute_jump(*mnemonic, *displacement),
-
         }
     }
 

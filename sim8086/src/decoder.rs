@@ -156,41 +156,56 @@ impl ModRm {
     }
 }
 
-pub struct Decoder<I: Iterator<Item = io::Result<u8>>> {
-    bytes: I,
+pub struct Decoder<'a> {
+    bytes: &'a [u8],
+    offset: usize,
     // TODO: the bitmode really shouldn't be on the decoder, it's more of a output thing
     bitmode: u8,
-    raw_bytes: Vec<u8>,
     instructions: Vec<Instruction>,
 }
 
 // Public API
-impl<I: Iterator<Item = io::Result<u8>>> Decoder<I> {
-    pub fn new(bytes: I, bitmode: u8) -> Self {
+impl<'a> Decoder<'a> {
+    pub fn new(bytes: &'a [u8], bitmode: u8) -> Self {
         Self {
             bytes,
+            offset: 0,
             bitmode,
-            raw_bytes: Vec::new(),
             instructions: Vec::new(),
         }
     }
 
     pub fn decode(&mut self) -> DecodeResult<()> {
-        loop {
-            let offset = self.offset();
-            // NOTE: still getting use to this let else
-            let Some(opcode) = self.decode_opcode_byte()? else {
-                break;
-            };
-            let operation = self.dispatch_opcode_byte(opcode)?;
-            let length = self.offset() - offset;
-            self.instructions.push(Instruction {
-                offset,
-                length,
-                operation,
-            })
+        while let Some(instruction) = self.decode_next()? {
+            self.instructions.push(instruction);
         }
+
         Ok(())
+    }
+
+    pub fn decode_next(&mut self) -> DecodeResult<Option<Instruction>> {
+        let offset = self.offset();
+
+        let Some(opcode) = self.decode_opcode_byte()? else {
+            return Ok(None);
+        };
+
+        let operation = self.dispatch_opcode_byte(opcode)?;
+        let length = self.offset() - offset;
+
+        Ok(Some(Instruction {
+            offset,
+            length,
+            operation,
+        }))
+    }
+
+    pub(crate) fn decode_at(bytes: &'a [u8], offset: usize) -> DecodeResult<Option<Instruction>> {
+        let mut decoder = Self::new(bytes, 16);
+
+        decoder.offset = offset;
+
+        decoder.decode_next()
     }
 
     pub fn instructions(&self) -> &[Instruction] {
@@ -202,24 +217,22 @@ impl<I: Iterator<Item = io::Result<u8>>> Decoder<I> {
     }
 
     pub fn offset(&self) -> usize {
-        self.raw_bytes.len()
+        self.offset
     }
 }
 
 // reading byte helpers
-impl<I: Iterator<Item = io::Result<u8>>> Decoder<I> {
-    fn read_byte(&mut self) -> DecodeResult<Option<u8>> {
-        let byte = self.bytes.next().transpose()?;
+impl<'a> Decoder<'a> {
+    fn read_byte(&mut self) -> Option<u8> {
+        let byte = self.bytes.get(self.offset).copied()?;
 
-        if let Some(byte) = byte {
-            self.raw_bytes.push(byte);
-        }
+        self.offset += 1;
 
-        Ok(byte)
+        Some(byte)
     }
 
     fn read_required_byte(&mut self) -> DecodeResult<u8> {
-        self.read_byte()?.ok_or(DecodeError::UnexpectedEof {
+        self.read_byte().ok_or(DecodeError::UnexpectedEof {
             offset: self.offset(),
         })
     }
@@ -243,8 +256,7 @@ impl<I: Iterator<Item = io::Result<u8>>> Decoder<I> {
 }
 
 // decoding
-// TODO: still not sure how I feel about the iterator having to be a io::Result<u8> vs just u8
-impl<I: Iterator<Item = io::Result<u8>>> Decoder<I> {
+impl<'a> Decoder<'a> {
     // TODO: dont lvoe how some decode functiosn dont move iteartos and others do
     // for stuff that doesn consume any of the iterator we should ahve a different naem
     // maybe from?
@@ -264,7 +276,7 @@ impl<I: Iterator<Item = io::Result<u8>>> Decoder<I> {
     fn decode_opcode_byte(&mut self) -> DecodeResult<Option<OpCodeByte>> {
         let offset = self.offset();
 
-        let Some(byte) = self.read_byte()? else {
+        let Some(byte) = self.read_byte() else {
             // end of byte stream
             return Ok(None);
         };
@@ -319,9 +331,11 @@ impl<I: Iterator<Item = io::Result<u8>>> Decoder<I> {
 
     fn dispatch_opcode_byte(&mut self, opcode_byte: OpCodeByte) -> DecodeResult<Operation> {
         match opcode_byte {
-            OpCodeByte::RegMemWithReg { mnemonic, reg_is_dest, width } => {
-                self.decode_reg_mem_with_reg(mnemonic, reg_is_dest, width)
-            }
+            OpCodeByte::RegMemWithReg {
+                mnemonic,
+                reg_is_dest,
+                width,
+            } => self.decode_reg_mem_with_reg(mnemonic, reg_is_dest, width),
             OpCodeByte::MovImmToRegMem { width } => {
                 self.decode_imm_to_reg_mem(false, width, Some(Mnemonic::Mov))
             }
@@ -332,9 +346,7 @@ impl<I: Iterator<Item = io::Result<u8>>> Decoder<I> {
             OpCodeByte::ImmToRegMem { sign_extend, width } => {
                 self.decode_imm_to_reg_mem(sign_extend, width, None)
             }
-            OpCodeByte::ImmToAcc { mnemonic, width } => {
-                self.decode_imm_to_acc(mnemonic, width)
-            }
+            OpCodeByte::ImmToAcc { mnemonic, width } => self.decode_imm_to_acc(mnemonic, width),
             OpCodeByte::ConditionalJump { mnemonic } => self.decode_conditional_jump(mnemonic),
         }
     }
@@ -455,12 +467,8 @@ impl<I: Iterator<Item = io::Result<u8>>> Decoder<I> {
         })
     }
 
-    fn decode_imm_to_acc(
-        &mut self,
-        mnemonic: Mnemonic,
-        width: Width,
-    ) -> DecodeResult<Operation> {
-        let acc = Self::decode_register_operand(width, 0); 
+    fn decode_imm_to_acc(&mut self, mnemonic: Mnemonic, width: Width) -> DecodeResult<Operation> {
+        let acc = Self::decode_register_operand(width, 0);
         let imm = self.decode_imm_operand(width, false)?;
         Ok(Operation::Binary {
             mnemonic,
@@ -480,13 +488,13 @@ impl<I: Iterator<Item = io::Result<u8>>> Decoder<I> {
 }
 
 // formatting
-impl<I: Iterator<Item = io::Result<u8>>> Decoder<I> {
+impl<'a> Decoder<'a> {
     pub fn write_listing(&self, out: &mut impl io::Write) -> io::Result<()> {
         for instruction in &self.instructions {
             let start = instruction.offset;
             let end = start + instruction.length;
 
-            let bytes = &self.raw_bytes[start..end];
+            let bytes = &self.bytes[start..end];
 
             write!(out, "{start:04x}  ")?;
 
@@ -505,7 +513,7 @@ impl<I: Iterator<Item = io::Result<u8>>> Decoder<I> {
     }
 }
 
-impl<I: Iterator<Item = io::Result<u8>>> fmt::Display for Decoder<I> {
+impl fmt::Display for Decoder<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(f, "bits {}", self.bitmode)?;
         writeln!(f)?;
@@ -524,7 +532,7 @@ mod tests {
 
     #[test]
     fn test_decode() {
-        let mut decoder = Decoder::new(vec![Ok(0x89), Ok(0xD9)].into_iter(), 16);
+        let mut decoder = Decoder::new(&[0x89, 0xD9], 16);
 
         decoder.decode().unwrap();
 
@@ -544,7 +552,7 @@ mod tests {
 
     #[test]
     fn test_unexpected_eof() {
-        let mut decoder = Decoder::new(vec![Ok(0x89)].into_iter(), 16);
+        let mut decoder = Decoder::new(&[0x89], 16);
 
         assert!(matches!(
             decoder.decode(),
@@ -554,7 +562,7 @@ mod tests {
 
     #[test]
     fn test_unsupported_opcode() {
-        let mut decoder = Decoder::new(vec![Ok(0x90)].into_iter(), 16);
+        let mut decoder = Decoder::new(&[0x90], 16);
 
         assert!(matches!(
             decoder.decode(),
@@ -567,9 +575,26 @@ mod tests {
 
     #[test]
     fn test_empty_input() {
-        let mut decoder = Decoder::new(std::iter::empty(), 16);
+        let mut decoder = Decoder::new(&[], 16);
 
         assert!(decoder.decode().is_ok());
         assert!(decoder.instructions.is_empty());
+    }
+
+    #[test]
+    fn test_decode_next() {
+        let mut decoder = Decoder::new(&[0xb8, 0x01, 0x00, 0x89, 0xc3], 16);
+
+        let first = decoder.decode_next().unwrap().unwrap();
+
+        assert_eq!(first.offset, 0);
+        assert_eq!(first.length, 3);
+
+        let second = decoder.decode_next().unwrap().unwrap();
+
+        assert_eq!(second.offset, 3);
+        assert_eq!(second.length, 2);
+
+        assert!(decoder.decode_next().unwrap().is_none());
     }
 }

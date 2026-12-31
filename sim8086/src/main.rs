@@ -1,9 +1,5 @@
 use sim8086::{Cpu, Decoder};
-use std::{
-    fs::File,
-    io::{BufReader, Read},
-    process::ExitCode,
-};
+use std::process::ExitCode;
 
 fn main() -> ExitCode {
     match run() {
@@ -28,21 +24,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         (false, first)
     };
 
-    let file = File::open(filename)?;
-    let reader = BufReader::new(file);
-
-    let mut decoder = Decoder::new(reader.bytes(), 16);
-
-    if let Err(error) = decoder.decode() {
-        decoder.write_listing(&mut std::io::stderr().lock())?;
-
-        return Err(error.into());
-    }
+    let bytes = std::fs::read(filename)?;
 
     if execute {
         let mut cpu = Cpu::new();
 
-        while let Some(instruction) = cpu.step(decoder.instructions())? {
+        while let Some(instruction) = cpu.step(&bytes)? {
             println!(
                 "{instruction} ; ip:{:#x}->{:#x}",
                 instruction.offset,
@@ -53,6 +40,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         println!();
         print!("{cpu}");
     } else {
+        let mut decoder = Decoder::new(&bytes, 16);
+
+        if let Err(error) = decoder.decode() {
+            decoder.write_listing(&mut std::io::stderr().lock())?;
+
+            return Err(error.into());
+        }
+
         print!("{decoder}");
     }
 

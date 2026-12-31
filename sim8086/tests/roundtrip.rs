@@ -1,8 +1,7 @@
 use sim8086::{Cpu, Decoder, Flags, Register};
 use std::{
-    fs::{self, File},
-    io::{BufReader, Read},
     path::Path,
+    fs,
     process::Command,
 };
 
@@ -34,8 +33,8 @@ fn roundtrip(fixture: &Path) -> datatest_stable::Result<()> {
 
     assemble(fixture, &original)?;
 
-    let reader = BufReader::new(File::open(&original)?);
-    let mut decoder = Decoder::new(reader.bytes(), 16);
+    let bytes = std::fs::read(&original)?;
+    let mut decoder = Decoder::new(&bytes, 16);
 
     if let Err(error) = decoder.decode() {
         let mut listing = Vec::new();
@@ -74,14 +73,11 @@ fn execution(fixture: &Path) -> datatest_stable::Result<()> {
 
     assemble(fixture, &binary)?;
 
-    let reader = BufReader::new(File::open(&binary)?);
-    let mut decoder = Decoder::new(reader.bytes(), 16);
-
-    decoder.decode()?;
+    let bytes = fs::read(&binary)?;
 
     let mut cpu = Cpu::new();
 
-    while cpu.step(decoder.instructions())?.is_some() {}
+    while cpu.step(&bytes)?.is_some() {}
 
     let expected = match fixture.file_name().and_then(|name| name.to_str()) {
         Some("listing_0043_immediate_movs.asm") => [1, 2, 3, 4, 5, 6, 7, 8],
@@ -137,7 +133,7 @@ fn execution(fixture: &Path) -> datatest_stable::Result<()> {
 
     assert_eq!(
         cpu.ip() as usize,
-        decoder.offset(),
+        bytes.len(),
         "Instruction pointer mismatch for {}",
         fixture.display(),
     );
